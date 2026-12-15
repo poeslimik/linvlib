@@ -24,6 +24,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "EMAIL_DEV_MODE is set but auth tokens stay out of API responses because the bind address is not loopback"
         );
     }
+    tracing::info!(
+        proxies = ?config.trusted_proxies,
+        "forwarding headers are trusted only from TRUSTED_PROXIES; auth limits use the socket address otherwise"
+    );
     let options = SqliteConnectOptions::from_str(&config.database_url)?.create_if_missing(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(5)

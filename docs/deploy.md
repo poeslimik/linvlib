@@ -203,6 +203,7 @@ JWT_SECRET=긴-임의-문자열
 JWT_EXPIRY_HOURS=168
 ALADIN_TTB_KEY=ttb...
 BIND_ADDR=0.0.0.0:3000
+TRUSTED_PROXIES=
 ADMIN_EMAIL=관리자@example.com
 APP_BASE_URL=https://linvlib.cloud
 EMAIL_DEV_MODE=false
@@ -220,7 +221,8 @@ RUST_LOG=info,linvlib=info
 | `APP_BASE_URL`   | 인증 메일 링크의 공개 주소. 서버는 `https://linvlib.cloud`     |
 | `EMAIL_DEV_MODE` | `true`이고 프로세스가 루프백에만 바인드된 경우에만 API에 인증 토큰. **운영은** `false`. 공개 바인드에서는 무시 |
 | `ADMIN_EMAIL`    | 이 주소로 가입 시 관리자 + 이메일 인증 생략                       |
-| `BIND_ADDR`      | 앱 리슨 주소. nginx 뒤에서 `0.0.0.0:3000`                |
+| `BIND_ADDR`      | 앱 리슨 주소. nginx만 붙이면 `127.0.0.1:3000`            |
+| `TRUSTED_PROXIES` | 이 대역에서 온 연결만 전달 IP 헤더를 신뢰. 기본은 비어 있음(소켓 주소로 제한) |
 | `SMTP_*`         | 인증 메일 발송. 운영에서는 설정할 것. 비어 있어도 API JSON에는 토큰을 넣지 않음 |
 
 
@@ -264,6 +266,15 @@ sudo nginx -t
 sudo systemctl reload nginx
 sudo systemctl status nginx --no-pager
 ```
+
+인증 속도 제한은 기본적으로 **소켓 주소**만 봅니다. `X-Real-IP` / `X-Forwarded-For`는 클라이언트가 임의로 넣을 수 있어서, nginx가 그 값을 그대로 넘기면 제한이 풀립니다. 사용자별 IP로 제한하려면 아래 두 줄을 같이 넣은 뒤에만 `TRUSTED_PROXIES`에 nginx 주소(같은 머신이면 `127.0.0.1/32,::1/128`)를 넣으세요. `X-Forwarded-For`가 있으면 그 맨 오른쪽 값을 쓰므로, 이 헤더만 클라이언트 값으로 남아 있으면 안 됩니다.
+
+```nginx
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+앱 포트를 바깥에 열지 않으려면 `BIND_ADDR=127.0.0.1:3000` 으로 두고 nginx만 붙입니다.
 
 ---
 
