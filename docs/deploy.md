@@ -2,6 +2,8 @@
 
 `.\tools\deploy-gui\start.bat`
 
+배포 GUI는 처음 보는 서버 호스트 키를 저장하지 않습니다. `tools/deploy-gui/known_hosts`(또는 `config.json`의 `known_hosts`)에 운영 서버 공개키가 미리 있어야 ssh/scp가 동작합니다. 만드는 법은 [배포 GUI README](../tools/deploy-gui/README.md)를 보세요.
+
 클라우드 VM에 linvlib를 올리고 재시작할 때 자주 쓰는 명령 모음입니다.  
 아래 값은 **예시**이므로 본인 환경에 맞게 바꾸세요.
 
