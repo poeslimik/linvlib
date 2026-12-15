@@ -30,6 +30,7 @@ fn test_config(database_url: String) -> Config {
         smtp_username: None,
         smtp_password: None,
         smtp_from: None,
+        trusted_proxies: Vec::new(),
     }
 }
 

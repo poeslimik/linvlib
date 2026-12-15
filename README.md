@@ -102,6 +102,7 @@ linvlib/
 | `ADMIN_EMAIL` | 부트스트랩 관리자 이메일 | (없으면 없음) |
 | `APP_BASE_URL` | 메일 링크용 공개 URL | `http://localhost:3000` |
 | `BIND_ADDR` | listen 주소 | `0.0.0.0:3000` |
+| `TRUSTED_PROXIES` | 이 대역의 연결만 `X-Forwarded-For` / `X-Real-IP`를 신뢰. 비우면 소켓 주소로 제한 | 비어 있음 |
 | `BACKUP_DIR` / `BACKUP_RETAIN_DAYS` | DB 백업 | `backups` / `14` |
 | `DISCORD_STATUS_WEBHOOK_URL` | 매일 08:00 KST 상태 보고 | (선택) |
 | `TITLE_RULES_PATH` | 제목 규칙 | `config/title_rules.toml` |

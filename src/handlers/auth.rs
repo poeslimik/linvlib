@@ -22,7 +22,9 @@ pub async fn register(
     ClientIp(ip): ClientIp,
     Json(body): Json<RegisterRequest>,
 ) -> AppResult<(StatusCode, Json<RegisterResponse>)> {
-    state.auth_rate_limiter.check_register(&ip)?;
+    state
+        .auth_rate_limiter
+        .check_register(&ip, &body.email)?;
     let response = email::register_user(
         &state,
         &body.email,
