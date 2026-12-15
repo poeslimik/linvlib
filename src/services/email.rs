@@ -115,11 +115,7 @@ pub async fn register_user(
             message: "이메일 인증이 완료되지 않은 계정입니다. 인증 메일을 다시 보냈습니다.".into(),
             access_token: None,
             token_type: "Bearer",
-            verification_token: if state.config.email_dev_mode {
-                Some(verify_token)
-            } else {
-                None
-            },
+            verification_token: dev_auth_token(state, verify_token),
         });
     }
 
@@ -165,11 +161,7 @@ pub async fn register_user(
         message: "가입되었습니다. 이메일로 보낸 인증 링크를 확인해 주세요.".into(),
         access_token: None,
         token_type: "Bearer",
-        verification_token: if state.config.email_dev_mode {
-            Some(verify_token)
-        } else {
-            None
-        },
+        verification_token: dev_auth_token(state, verify_token),
     })
 }
 
@@ -197,11 +189,7 @@ pub async fn resend_verification(state: &AppState, email: &str) -> AppResult<Reg
         message: "인증 메일을 다시 보냈습니다.".into(),
         access_token: None,
         token_type: "Bearer",
-        verification_token: if state.config.email_dev_mode {
-            Some(token)
-        } else {
-            None
-        },
+        verification_token: dev_auth_token(state, token),
     })
 }
 
@@ -221,7 +209,10 @@ pub async fn verify_email(state: &AppState, token: &str) -> AppResult<(User, Str
     Ok((user, access_token))
 }
 
-/// Always returns the same message so callers cannot probe whether an email exists.
+/// Same JSON for unknown, unverified, and verified emails.
+/// A reset token is attached only when `Config::expose_auth_tokens` is true
+/// (explicit `EMAIL_DEV_MODE` and a loopback bind). That local-only path is
+/// the one case where a verified address differs.
 pub async fn request_password_reset(
     state: &AppState,
     email: &str,
@@ -251,11 +242,7 @@ pub async fn request_password_reset(
 
     Ok(ForgotPasswordResponse {
         message: generic.message,
-        reset_token: if state.config.email_dev_mode {
-            Some(token)
-        } else {
-            None
-        },
+        reset_token: dev_auth_token(state, token),
     })
 }
 
@@ -406,12 +393,20 @@ async fn send_auth_email(
     link: &str,
 ) -> AppResult<()> {
     if state.config.smtp_host.is_none() {
-        tracing::warn!(
-            email = %user.email,
-            %link,
-            kind,
-            "SMTP not configured; auth link logged (EMAIL_DEV_MODE)"
-        );
+        if state.config.expose_auth_tokens() {
+            tracing::warn!(
+                email = %user.email,
+                %link,
+                kind,
+                "SMTP not configured; auth link logged because EMAIL_DEV_MODE is on and bind is loopback"
+            );
+        } else {
+            tracing::warn!(
+                email = %user.email,
+                kind,
+                "SMTP not configured; auth email was not sent"
+            );
+        }
         return Ok(());
     }
 
@@ -456,6 +451,10 @@ async fn send_auth_email(
         .await
         .map_err(|e| AppError::Internal(format!("smtp send failed: {e}")))?;
     Ok(())
+}
+
+fn dev_auth_token(state: &AppState, token: String) -> Option<String> {
+    state.config.expose_auth_tokens().then_some(token)
 }
 
 fn urlencoding_encode(s: &str) -> String {

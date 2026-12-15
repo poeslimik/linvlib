@@ -354,7 +354,9 @@ pub struct ForgotPasswordRequest {
 #[derive(Debug, Serialize)]
 pub struct ForgotPasswordResponse {
     pub message: String,
-    /// Present only when `EMAIL_DEV_MODE` is on.
+    /// Set only when `EMAIL_DEV_MODE` is explicitly on and the process is bound
+    /// to loopback. Omitted otherwise, for every address, so the field cannot
+    /// show whether a mailbox is verified.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reset_token: Option<String>,
 }

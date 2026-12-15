@@ -30,6 +30,8 @@ cargo run
 
 브라우저: <http://localhost:3000>
 
+가입 인증 메일은 SMTP가 설정된 경우에만 발송됩니다. 로컬에서 응답으로 인증·재설정 토큰을 받으려면 `EMAIL_DEV_MODE=true`와 루프백 `BIND_ADDR=127.0.0.1:3000`이 둘 다 필요합니다.
+
 - DB 파일은 기본적으로 `linvlib.db`
 - `migrations/` 는 **서버 기동 시 자동 적용** (이미 적용된 SQL 파일은 내용을 바꾸지 마세요)
 
@@ -104,8 +106,8 @@ linvlib/
 | `BACKUP_DIR` / `BACKUP_RETAIN_DAYS` | DB 백업 | `backups` / `14` |
 | `DISCORD_STATUS_WEBHOOK_URL` | 매일 08:00 KST 상태 보고 | (선택) |
 | `TITLE_RULES_PATH` | 제목 규칙 | `config/title_rules.toml` |
-| `EMAIL_DEV_MODE` | 인증 토큰을 API에 포함 | SMTP 없으면 `true` |
-| `SMTP_*` | 인증·비밀번호 재설정 메일 | (선택) |
+| `EMAIL_DEV_MODE` | 루프백에 바인드된 경우에만 인증·재설정 토큰을 API에 포함 | `false` |
+| `SMTP_*` | 인증·비밀번호 재설정 메일. 비우면 발송하지 않음 | (선택) |
 | `RUST_LOG` | 로그 필터 | `info,linvlib=info,tower_http=info` |
 
 전체 예시는 `.env.example`.

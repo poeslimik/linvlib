@@ -1,4 +1,5 @@
 use std::env;
+use std::net::{IpAddr, SocketAddr};
 
 use crate::error::AppError;
 
@@ -25,7 +26,9 @@ pub struct Config {
     pub backup_retain_days: i64,
     /// Discord Incoming Webhook URL for daily status reports (optional).
     pub discord_status_webhook_url: Option<String>,
-    /// When true (or SMTP unset), register/resend may return verification_token.
+    /// Explicit local opt-in (`EMAIL_DEV_MODE=true` or `1`). Unset defaults to false,
+    /// including when SMTP is not configured. Tokens are returned only together
+    /// with a loopback `bind_addr`; see `expose_auth_tokens`.
     pub email_dev_mode: bool,
     pub smtp_host: Option<String>,
     pub smtp_port: u16,
@@ -39,10 +42,9 @@ impl Config {
         dotenvy::dotenv().ok();
 
         let smtp_host = env::var("SMTP_HOST").ok().filter(|s| !s.trim().is_empty());
-        let email_dev_mode = env::var("EMAIL_DEV_MODE")
-            .ok()
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(smtp_host.is_none());
+        // Fail closed. Missing EMAIL_DEV_MODE must not disclose auth tokens
+        // just because SMTP_HOST is empty.
+        let email_dev_mode = parse_email_dev_mode(env::var("EMAIL_DEV_MODE").ok());
 
         Ok(Self {
             database_url: env::var("DATABASE_URL")
@@ -97,5 +99,103 @@ impl Config {
 
     pub fn is_admin_email(&self, email: &str) -> bool {
         !self.admin_email.is_empty() && email.trim().eq_ignore_ascii_case(&self.admin_email)
+    }
+
+    /// Verification and password-reset tokens may appear in JSON only when
+    /// `EMAIL_DEV_MODE` is explicitly enabled and the process is bound to loopback.
+    pub fn expose_auth_tokens(&self) -> bool {
+        self.email_dev_mode && is_loopback_bind(&self.bind_addr)
+    }
+}
+
+fn parse_email_dev_mode(value: Option<String>) -> bool {
+    value
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+/// True only for a listen address that cannot accept off-box connections.
+/// Unspecified addresses (`0.0.0.0`, `::`) are not loopback.
+fn is_loopback_bind(bind_addr: &str) -> bool {
+    let addr = bind_addr.trim();
+    if addr.is_empty() {
+        return false;
+    }
+    if let Ok(sock) = addr.parse::<SocketAddr>() {
+        return sock.ip().is_loopback();
+    }
+    let host = bind_host(addr);
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+fn bind_host(addr: &str) -> &str {
+    if let Some(rest) = addr.strip_prefix('[') {
+        return rest.split(']').next().unwrap_or("").trim();
+    }
+    if let Some((host, port)) = addr.rsplit_once(':') {
+        if !port.is_empty() && port.parse::<u16>().is_ok() {
+            return host.trim();
+        }
+    }
+    addr
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(email_dev_mode: bool, bind_addr: &str) -> Config {
+        Config {
+            database_url: "sqlite::memory:".into(),
+            jwt_secret: "secret".into(),
+            jwt_expiry_hours: 1,
+            aladin_ttb_key: "ttb".into(),
+            bind_addr: bind_addr.into(),
+            title_rules_path: "config/title_rules.toml".into(),
+            admin_email: String::new(),
+            app_base_url: "http://localhost:3000".into(),
+            aladin_daily_quota: 1,
+            aladin_soft_quota: 1,
+            backup_dir: "backups".into(),
+            backup_retain_days: 1,
+            discord_status_webhook_url: None,
+            email_dev_mode,
+            smtp_host: None,
+            smtp_port: 587,
+            smtp_username: None,
+            smtp_password: None,
+            smtp_from: None,
+        }
+    }
+
+    #[test]
+    fn email_dev_mode_defaults_to_false() {
+        assert!(!parse_email_dev_mode(None));
+        assert!(!parse_email_dev_mode(Some(String::new())));
+        assert!(!parse_email_dev_mode(Some("false".into())));
+        assert!(!parse_email_dev_mode(Some("0".into())));
+        assert!(!parse_email_dev_mode(Some("no".into())));
+        assert!(parse_email_dev_mode(Some("true".into())));
+        assert!(parse_email_dev_mode(Some("TRUE".into())));
+        assert!(parse_email_dev_mode(Some("1".into())));
+    }
+
+    #[test]
+    fn auth_tokens_only_for_explicit_loopback_dev_mode() {
+        assert!(!config(false, "127.0.0.1:3000").expose_auth_tokens());
+        assert!(!config(false, "localhost:3000").expose_auth_tokens());
+        assert!(!config(true, "0.0.0.0:3000").expose_auth_tokens());
+        assert!(!config(true, "[::]:3000").expose_auth_tokens());
+        assert!(!config(true, "192.168.1.10:3000").expose_auth_tokens());
+        assert!(!config(true, "").expose_auth_tokens());
+        assert!(config(true, "127.0.0.1:0").expose_auth_tokens());
+        assert!(config(true, "127.0.0.1:3000").expose_auth_tokens());
+        assert!(config(true, "localhost:3000").expose_auth_tokens());
+        assert!(config(true, "[::1]:3000").expose_auth_tokens());
     }
 }

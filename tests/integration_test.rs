@@ -34,9 +34,10 @@ fn test_config(database_url: String) -> Config {
 }
 
 async fn setup_app() -> axum::Router {
-    let database_url = "sqlite::memory:".to_string();
-    let config = test_config(database_url.clone());
+    setup_app_with(test_config("sqlite::memory:".to_string())).await
+}
 
+async fn setup_app_with(config: Config) -> axum::Router {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -284,6 +285,104 @@ async fn forgot_and_reset_password_flow() {
         .await
         .unwrap();
     assert_eq!(new_login.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_tokens_hidden_unless_explicit_loopback_dev_mode() {
+    let mut public = test_config("sqlite::memory:".into());
+    public.email_dev_mode = true;
+    public.bind_addr = "0.0.0.0:3000".into();
+    assert_auth_tokens_hidden(&setup_app_with(public).await).await;
+
+    let mut local = test_config("sqlite::memory:".into());
+    local.email_dev_mode = false;
+    local.bind_addr = "127.0.0.1:3000".into();
+    assert_auth_tokens_hidden(&setup_app_with(local).await).await;
+}
+
+async fn assert_auth_tokens_hidden(app: &axum::Router) {
+    let (status, registered) = post_json(
+        app,
+        "/api/v1/auth/register",
+        json!({
+            "email": "pending@example.com",
+            "password": "password123",
+            "accept_terms": true,
+            "accept_privacy": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(registered["verification_token"].is_null());
+    assert!(registered["access_token"].is_null());
+
+    let (status, resent) = post_json(
+        app,
+        "/api/v1/auth/resend-verification",
+        json!({ "email": "pending@example.com" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(resent["verification_token"].is_null());
+
+    let (status, admin) = post_json(
+        app,
+        "/api/v1/auth/register",
+        json!({
+            "email": "admin@example.com",
+            "password": "password123",
+            "accept_terms": true,
+            "accept_privacy": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(admin["access_token"].is_string());
+    assert!(admin["verification_token"].is_null());
+
+    let (status, verified_forgot) = post_json(
+        app,
+        "/api/v1/auth/forgot-password",
+        json!({ "email": "admin@example.com" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, unverified_forgot) = post_json(
+        app,
+        "/api/v1/auth/forgot-password",
+        json!({ "email": "pending@example.com" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, unknown_forgot) = post_json(
+        app,
+        "/api/v1/auth/forgot-password",
+        json!({ "email": "nobody@example.com" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    assert!(verified_forgot["reset_token"].is_null());
+    assert_eq!(verified_forgot, unverified_forgot);
+    assert_eq!(verified_forgot, unknown_forgot);
+}
+
+async fn post_json(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let json = read_json(response).await;
+    (status, json)
 }
 
 #[tokio::test]
