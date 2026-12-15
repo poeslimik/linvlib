@@ -115,11 +115,7 @@ pub async fn register_user(
             message: "이메일 인증이 완료되지 않은 계정입니다. 인증 메일을 다시 보냈습니다.".into(),
             access_token: None,
             token_type: "Bearer",
-            verification_token: if state.config.email_dev_mode {
-                Some(verify_token)
-            } else {
-                None
-            },
+            verification_token: state.config.dev_auth_token(verify_token),
         });
     }
 
@@ -165,11 +161,7 @@ pub async fn register_user(
         message: "가입되었습니다. 이메일로 보낸 인증 링크를 확인해 주세요.".into(),
         access_token: None,
         token_type: "Bearer",
-        verification_token: if state.config.email_dev_mode {
-            Some(verify_token)
-        } else {
-            None
-        },
+        verification_token: state.config.dev_auth_token(verify_token),
     })
 }
 
@@ -197,11 +189,7 @@ pub async fn resend_verification(state: &AppState, email: &str) -> AppResult<Reg
         message: "인증 메일을 다시 보냈습니다.".into(),
         access_token: None,
         token_type: "Bearer",
-        verification_token: if state.config.email_dev_mode {
-            Some(token)
-        } else {
-            None
-        },
+        verification_token: state.config.dev_auth_token(token),
     })
 }
 
@@ -221,27 +209,26 @@ pub async fn verify_email(state: &AppState, token: &str) -> AppResult<(User, Str
     Ok((user, access_token))
 }
 
-/// Always returns the same message so callers cannot probe whether an email exists.
+/// Unknown, unverified, and verified emails share one JSON shape.
+/// A usable reset token is attached only for a verified account when local
+/// loopback dev mode is explicitly enabled. Otherwise the field is omitted,
+/// and in that dev mode other emails get an unusable placeholder so the
+/// field's presence does not reveal whether the mailbox is registered.
 pub async fn request_password_reset(
     state: &AppState,
     email: &str,
 ) -> AppResult<ForgotPasswordResponse> {
     let email = email.trim().to_lowercase();
-    let generic = ForgotPasswordResponse {
-        message: "가입된 이메일이면 비밀번호 재설정 안내를 보냈습니다. 메일함을 확인해 주세요."
-            .into(),
-        reset_token: None,
-    };
     if email.is_empty() {
         return Err(AppError::BadRequest("email is required".into()));
     }
 
     let Some(user) = users::find_by_email(&state.pool, &email).await? else {
-        return Ok(generic);
+        return Ok(forgot_password_response(state, None));
     };
     if !user.email_verified {
         // Unverified accounts should use the verification flow, not password reset.
-        return Ok(generic);
+        return Ok(forgot_password_response(state, None));
     }
 
     let token = new_verify_token();
@@ -249,14 +236,23 @@ pub async fn request_password_reset(
     users::set_reset_token(&state.pool, user.id, &token, &expires).await?;
     send_password_reset_email(state, &user, &token).await?;
 
-    Ok(ForgotPasswordResponse {
-        message: generic.message,
-        reset_token: if state.config.email_dev_mode {
-            Some(token)
-        } else {
-            None
-        },
-    })
+    Ok(forgot_password_response(state, Some(token)))
+}
+
+fn forgot_password_response(
+    state: &AppState,
+    reset_token: Option<String>,
+) -> ForgotPasswordResponse {
+    let reset_token = if state.config.exposes_auth_tokens() {
+        Some(reset_token.unwrap_or_else(new_verify_token))
+    } else {
+        None
+    };
+    ForgotPasswordResponse {
+        message: "가입된 이메일이면 비밀번호 재설정 안내를 보냈습니다. 메일함을 확인해 주세요."
+            .into(),
+        reset_token,
+    }
 }
 
 pub async fn reset_password(
@@ -410,7 +406,7 @@ async fn send_auth_email(
             email = %user.email,
             %link,
             kind,
-            "SMTP not configured; auth link logged (EMAIL_DEV_MODE)"
+            "SMTP not configured; auth link logged for the operator"
         );
         return Ok(());
     }
