@@ -47,7 +47,8 @@ def load_config() -> dict:
     return cfg
 
 
-CFG = load_config()
+# Filled in by main() so importing this module does not require config.json.
+CFG: dict = {}
 
 
 def log(msg: str) -> None:
@@ -89,6 +90,186 @@ def run(cmd: list[str], cwd: str | None = None, timeout: int | None = None) -> i
         return 1
 
 
+# Host keys this GUI is willing to pin. Certificate types are rejected so a
+# CA line cannot widen trust beyond the literal server key.
+_HOST_KEY_TYPES = {
+    "ssh-ed25519",
+    "ssh-rsa",
+    "ssh-dss",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+}
+_BASE64_KEY = re.compile(r"^[A-Za-z0-9+/]+={0,3}$")
+# OpenSSH hashed known_hosts: |1|base64-salt|base64-hash
+_HASHED_HOST = re.compile(r"^\|1\|[A-Za-z0-9+/]+=*\|[A-Za-z0-9+/]+=*$")
+_BAD_HOST_CHARS = set(" \t\r\n*?![](),'\"\\@")
+
+
+def pinned_known_hosts_file() -> Path:
+    """File that already contains the production server host key.
+
+    Relative paths are resolved next to this script, not the process cwd,
+    because start.bat and `python server.py` are not always launched from
+    the same directory.
+    """
+    raw = str(CFG.get("known_hosts") or "").strip()
+    if not raw:
+        return HERE / "known_hosts"
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = HERE / path
+    return path
+
+
+def ssh_config_path(path: Path) -> str:
+    """Format a path as one ssh_config token.
+
+    OpenSSH splits unquoted option values on whitespace. Backslashes are
+    turned into forward slashes so a Windows path is not eaten as escapes.
+    """
+    text = str(path).replace("\\", "/")
+    if any(ord(ch) < 32 for ch in text):
+        raise ValueError(f"ssh path contains control characters: {path}")
+    if any(ch in text for ch in ' \t"'):
+        return '"' + text.replace('"', r"\"") + '"'
+    return text
+
+
+def _usable_host_key(key_type: str, key_b64: str) -> bool:
+    return (
+        key_type in _HOST_KEY_TYPES
+        and _BASE64_KEY.fullmatch(key_b64) is not None
+        and len(key_b64) >= 32
+    )
+
+
+def _pin_how(host: str) -> str:
+    return (
+        f"From the server console (not over SSH), run "
+        f"`cat /etc/ssh/ssh_host_ed25519_key.pub` and save one line: "
+        f"'{host} ssh-ed25519 AAAA...'. "
+        "Do not fill this file with ssh-keyscan; a network attacker can "
+        "supply that result."
+    )
+
+
+def _hashed_known_host_error(path: Path, host: str) -> str | None:
+    if not shutil.which("ssh-keygen"):
+        return (
+            "ssh-keygen is required to check hashed known_hosts entries, "
+            "and it was not found on PATH"
+        )
+    try:
+        proc = subprocess.run(
+            ["ssh-keygen", "-F", host, "-f", str(path)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"ssh-keygen failed while checking {path}: {exc}"
+    if proc.returncode == 0 and proc.stdout.strip():
+        return None
+    return f"{path} has no host key for {host}. " + _pin_how(host)
+
+
+def host_key_pin_error() -> str | None:
+    """Return an error when the production host key is not exclusively pinned.
+
+    The pin file must already contain an exact host key for ssh_host.
+    Wildcard patterns and certificate authorities are rejected because
+    OpenSSH would treat them as additional trusted keys.
+    """
+    host = str(CFG.get("ssh_host") or "").strip()
+    if not host or host.startswith("-") or any(ch in host for ch in _BAD_HOST_CHARS):
+        return "config ssh_host must be one literal host name or IP, with no patterns"
+    raw_setting = str(CFG.get("known_hosts") or "")
+    if any(ch in raw_setting for ch in "\r\n\x00"):
+        return "config known_hosts path contains a control character"
+    path = pinned_known_hosts_file()
+    if not path.is_file():
+        return f"pinned known_hosts file is missing: {path}. " + _pin_how(host)
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="strict")
+    except OSError as exc:
+        return f"cannot read pinned known_hosts {path}: {exc}"
+    except UnicodeError:
+        return f"pinned known_hosts must be UTF-8: {path}"
+
+    saw_exact = False
+    saw_hashed = False
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if parts[0].startswith("@"):
+            return (
+                f"{path}:{lineno}: {parts[0]} is not allowed. "
+                "Pin the server host key itself; certificate authorities "
+                "and revocation markers are not accepted."
+            )
+        if len(parts) < 3:
+            return f"{path}:{lineno}: expected '<host> <key-type> <base64-key>'"
+        hosts_field, key_type, key_b64 = parts[0], parts[1], parts[2]
+        if any(ch in hosts_field for ch in "*?!"):
+            return (
+                f"{path}:{lineno}: wildcard or negation patterns are not allowed. "
+                f"Use an exact line for {host}."
+            )
+        if not _usable_host_key(key_type, key_b64):
+            return f"{path}:{lineno}: not a usable SSH host key"
+        if hosts_field.startswith("|1|"):
+            if _HASHED_HOST.fullmatch(hosts_field) is None:
+                return f"{path}:{lineno}: malformed hashed host entry"
+            saw_hashed = True
+            continue
+        names = hosts_field.split(",")
+        if host in names or f"[{host}]:22" in names:
+            saw_exact = True
+    if saw_exact:
+        return None
+    if saw_hashed:
+        return _hashed_known_host_error(path, host)
+    return f"{path} has no host key for {host}. " + _pin_how(host)
+
+
+def ensure_host_key_pinned() -> bool:
+    err = host_key_pin_error()
+    if err:
+        log("ERROR: " + err)
+        return False
+    return True
+
+
+def ssh_transport_opts() -> list[str]:
+    """Options shared by ssh and scp.
+
+    Trust only the pinned known_hosts file. Remembering a first-seen key
+    would let an on-path attacker terminate a session that copies the
+    production .env and database.
+    """
+    known_hosts = ssh_config_path(pinned_known_hosts_file())
+    nowhere = ssh_config_path(Path(os.devnull))
+    return [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=20",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        f"UserKnownHostsFile={known_hosts}",
+        "-o",
+        f"GlobalKnownHostsFile={nowhere}",
+    ]
+
+
 def ssh_base() -> list[str]:
     return [
         "ssh",
@@ -96,16 +277,11 @@ def ssh_base() -> list[str]:
         CFG["ssh_key"],
         "-n",
         "-T",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=20",
+        *ssh_transport_opts(),
         "-o",
         "ServerAliveInterval=10",
         "-o",
         "ServerAliveCountMax=3",
-        "-o",
-        "StrictHostKeyChecking=accept-new",
         f"{CFG['ssh_user']}@{CFG['ssh_host']}",
     ]
 
@@ -115,17 +291,20 @@ def scp_base() -> list[str]:
         "scp",
         "-i",
         CFG["ssh_key"],
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "ConnectTimeout=20",
-        "-o",
-        "StrictHostKeyChecking=accept-new",
+        *ssh_transport_opts(),
     ]
 
 
 def remote(cmd: str) -> int:
+    if not ensure_host_key_pinned():
+        return 1
     return run(ssh_base() + [cmd])
+
+
+def run_scp(args: list[str]) -> int:
+    if not ensure_host_key_pinned():
+        return 1
+    return run(scp_base() + args)
 
 
 def do_build() -> int:
@@ -154,7 +333,7 @@ def do_upload(parts: list[str], stop_first: bool) -> int:
         if not src.exists():
             log(f"missing binary: {src}")
             return 1
-        code = run(scp_base() + [str(src), f"{target}:{remote_dir}/linvlib"])
+        code = run_scp([str(src), f"{target}:{remote_dir}/linvlib"])
         if code != 0:
             return code
         if remote(f"chmod +x {remote_dir}/linvlib") != 0:
@@ -162,7 +341,7 @@ def do_upload(parts: list[str], stop_first: bool) -> int:
 
     if "static" in parts:
         src = repo / "static"
-        code = run(scp_base() + ["-r", str(src), f"{target}:{remote_dir}/"])
+        code = run_scp(["-r", str(src), f"{target}:{remote_dir}/"])
         if code != 0:
             return code
 
@@ -172,7 +351,7 @@ def do_upload(parts: list[str], stop_first: bool) -> int:
             log(f"missing: {src}")
             return 1
         remote(f"mkdir -p {remote_dir}/config")
-        code = run(scp_base() + [str(src), f"{target}:{remote_dir}/config/title_rules.toml"])
+        code = run_scp([str(src), f"{target}:{remote_dir}/config/title_rules.toml"])
         if code != 0:
             return code
 
@@ -239,7 +418,7 @@ def do_upload_db(local_path: str, backup_first: bool, restart: bool) -> int:
     remote(f"rm -f {remote_dir}/linvlib.db-wal {remote_dir}/linvlib.db-shm")
 
     log(f"upload {src.name} ({size} bytes) → {remote_dir}/linvlib.db")
-    code = run(scp_base() + [str(src), f"{target}:{remote_dir}/linvlib.db"])
+    code = run_scp([str(src), f"{target}:{remote_dir}/linvlib.db"])
     if code != 0:
         log("upload failed — attempting restart anyway")
         if restart:
@@ -259,6 +438,10 @@ def do_upload_db(local_path: str, backup_first: bool, restart: bool) -> int:
 
 def remote_capture(cmd: str, timeout: int = 45) -> tuple[int, str, str]:
     """Run remote command; return (code, stdout, stderr). Does not log stdout."""
+    pin_err = host_key_pin_error()
+    if pin_err:
+        log("ERROR: " + pin_err)
+        return 1, "", pin_err
     full = ssh_base() + [cmd]
     try:
         proc = subprocess.run(
@@ -367,7 +550,7 @@ def write_env_file(target: str, content: str, restart: bool = False) -> str | No
             tmp.write_text(text, encoding="utf-8", newline="\n")
             target_host = f"{CFG['ssh_user']}@{CFG['ssh_host']}"
             log(f"upload .env ({len(text)} bytes) → {remote_path}")
-            code = run(scp_base() + [str(tmp), f"{target_host}:{remote_path}"])
+            code = run_scp([str(tmp), f"{target_host}:{remote_path}"])
             if code != 0:
                 return "scp failed"
             if restart:
@@ -979,12 +1162,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    global CFG
+    CFG = load_config()
     bind = CFG.get("bind") or "127.0.0.1"
     if bind not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("Refusing to bind outside localhost. Edit config bind.")
     port = int(CFG.get("port") or 8765)
     if not shutil.which("ssh") or not shutil.which("scp"):
         log("warn: ssh/scp not found on PATH (install OpenSSH client)")
+    if ensure_host_key_pinned():
+        log(f"SSH host key pinned for {CFG['ssh_host']} ({pinned_known_hosts_file()})")
     if os.name == "nt" and not shutil.which("wsl"):
         log("warn: wsl not found — build will fail until WSL is available")
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
