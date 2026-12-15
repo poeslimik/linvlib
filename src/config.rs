@@ -26,9 +26,9 @@ pub struct Config {
     pub backup_retain_days: i64,
     /// Discord Incoming Webhook URL for daily status reports (optional).
     pub discord_status_webhook_url: Option<String>,
-    /// Explicit local opt-in (`EMAIL_DEV_MODE=true` or `1`). Unset defaults to false,
-    /// including when SMTP is not configured. Tokens are returned only together
-    /// with a loopback `bind_addr`; see `expose_auth_tokens`.
+    /// Explicit opt-in (`EMAIL_DEV_MODE=true` or `1`). Defaults to false.
+    /// Empty `SMTP_HOST` does not enable it. Tokens are returned only when
+    /// this is true and `bind_addr` is loopback; see `exposes_auth_tokens`.
     pub email_dev_mode: bool,
     pub smtp_host: Option<String>,
     pub smtp_port: u16,
@@ -42,9 +42,9 @@ impl Config {
         dotenvy::dotenv().ok();
 
         let smtp_host = env::var("SMTP_HOST").ok().filter(|s| !s.trim().is_empty());
-        // Fail closed. Missing EMAIL_DEV_MODE must not disclose auth tokens
-        // just because SMTP_HOST is empty.
-        let email_dev_mode = parse_email_dev_mode(env::var("EMAIL_DEV_MODE").ok());
+        // Fail closed. An unset flag must not turn on just because SMTP_HOST is empty.
+        let email_dev_mode_raw = env::var("EMAIL_DEV_MODE").ok();
+        let email_dev_mode = email_dev_mode_enabled(email_dev_mode_raw.as_deref());
 
         Ok(Self {
             database_url: env::var("DATABASE_URL")
@@ -101,22 +101,32 @@ impl Config {
         !self.admin_email.is_empty() && email.trim().eq_ignore_ascii_case(&self.admin_email)
     }
 
-    /// Verification and password-reset tokens may appear in JSON only when
-    /// `EMAIL_DEV_MODE` is explicitly enabled and the process is bound to loopback.
-    pub fn expose_auth_tokens(&self) -> bool {
-        self.email_dev_mode && is_loopback_bind(&self.bind_addr)
+    /// Verification and reset tokens may appear in JSON only as a local
+    /// mailbox substitute: the operator set `EMAIL_DEV_MODE` and the process
+    /// is bound to loopback. Any other deployment keeps them out of the body.
+    pub fn exposes_auth_tokens(&self) -> bool {
+        self.email_dev_mode && bind_addr_is_loopback(&self.bind_addr)
+    }
+
+    /// `Some(token)` only when `exposes_auth_tokens` is set.
+    pub fn dev_auth_token(&self, token: String) -> Option<String> {
+        if self.exposes_auth_tokens() {
+            Some(token)
+        } else {
+            None
+        }
     }
 }
 
-fn parse_email_dev_mode(value: Option<String>) -> bool {
-    value
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+/// `None` is false. Only the explicit values `1` and `true` enable the flag.
+fn email_dev_mode_enabled(raw: Option<&str>) -> bool {
+    match raw {
+        Some(value) => value == "1" || value.eq_ignore_ascii_case("true"),
+        None => false,
+    }
 }
 
-/// True only for a listen address that cannot accept off-box connections.
-/// Unspecified addresses (`0.0.0.0`, `::`) are not loopback.
-fn is_loopback_bind(bind_addr: &str) -> bool {
+fn bind_addr_is_loopback(bind_addr: &str) -> bool {
     let addr = bind_addr.trim();
     if addr.is_empty() {
         return false;
@@ -128,33 +138,46 @@ fn is_loopback_bind(bind_addr: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
-    host.parse::<IpAddr>()
-        .map(|ip| ip.is_loopback())
-        .unwrap_or(false)
+    host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn bind_host(addr: &str) -> &str {
     if let Some(rest) = addr.strip_prefix('[') {
-        return rest.split(']').next().unwrap_or("").trim();
-    }
-    if let Some((host, port)) = addr.rsplit_once(':') {
-        if !port.is_empty() && port.parse::<u16>().is_ok() {
-            return host.trim();
+        if let Some((host, _)) = rest.split_once(']') {
+            return host;
         }
     }
-    addr
+    match addr.rsplit_once(':') {
+        Some((host, port))
+            if !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok() =>
+        {
+            host
+        }
+        _ => addr,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn config(email_dev_mode: bool, bind_addr: &str) -> Config {
+    #[test]
+    fn email_dev_mode_defaults_closed() {
+        assert!(!email_dev_mode_enabled(None));
+        assert!(!email_dev_mode_enabled(Some("")));
+        assert!(!email_dev_mode_enabled(Some("false")));
+        assert!(!email_dev_mode_enabled(Some("yes")));
+        assert!(email_dev_mode_enabled(Some("true")));
+        assert!(email_dev_mode_enabled(Some("TRUE")));
+        assert!(email_dev_mode_enabled(Some("1")));
+    }
+
+    fn token_config(email_dev_mode: bool, bind_addr: &str) -> Config {
         Config {
             database_url: "sqlite::memory:".into(),
-            jwt_secret: "secret".into(),
+            jwt_secret: "test".into(),
             jwt_expiry_hours: 1,
-            aladin_ttb_key: "ttb".into(),
+            aladin_ttb_key: "test".into(),
             bind_addr: bind_addr.into(),
             title_rules_path: "config/title_rules.toml".into(),
             admin_email: String::new(),
@@ -174,28 +197,18 @@ mod tests {
     }
 
     #[test]
-    fn email_dev_mode_defaults_to_false() {
-        assert!(!parse_email_dev_mode(None));
-        assert!(!parse_email_dev_mode(Some(String::new())));
-        assert!(!parse_email_dev_mode(Some("false".into())));
-        assert!(!parse_email_dev_mode(Some("0".into())));
-        assert!(!parse_email_dev_mode(Some("no".into())));
-        assert!(parse_email_dev_mode(Some("true".into())));
-        assert!(parse_email_dev_mode(Some("TRUE".into())));
-        assert!(parse_email_dev_mode(Some("1".into())));
-    }
+    fn auth_tokens_require_explicit_flag_and_loopback_bind() {
+        assert!(token_config(true, "127.0.0.1:3000").exposes_auth_tokens());
+        assert!(token_config(true, "127.0.0.1:0").exposes_auth_tokens());
+        assert!(token_config(true, "[::1]:3000").exposes_auth_tokens());
+        assert!(token_config(true, "localhost:3000").exposes_auth_tokens());
+        assert!(token_config(true, "LOCALHOST:3000").exposes_auth_tokens());
 
-    #[test]
-    fn auth_tokens_only_for_explicit_loopback_dev_mode() {
-        assert!(!config(false, "127.0.0.1:3000").expose_auth_tokens());
-        assert!(!config(false, "localhost:3000").expose_auth_tokens());
-        assert!(!config(true, "0.0.0.0:3000").expose_auth_tokens());
-        assert!(!config(true, "[::]:3000").expose_auth_tokens());
-        assert!(!config(true, "192.168.1.10:3000").expose_auth_tokens());
-        assert!(!config(true, "").expose_auth_tokens());
-        assert!(config(true, "127.0.0.1:0").expose_auth_tokens());
-        assert!(config(true, "127.0.0.1:3000").expose_auth_tokens());
-        assert!(config(true, "localhost:3000").expose_auth_tokens());
-        assert!(config(true, "[::1]:3000").expose_auth_tokens());
+        assert!(!token_config(true, "0.0.0.0:3000").exposes_auth_tokens());
+        assert!(!token_config(true, "[::]:3000").exposes_auth_tokens());
+        assert!(!token_config(true, "192.168.1.10:3000").exposes_auth_tokens());
+        assert!(!token_config(false, "127.0.0.1:3000").exposes_auth_tokens());
+        assert!(!token_config(false, "0.0.0.0:3000").exposes_auth_tokens());
+        assert!(!token_config(true, "").exposes_auth_tokens());
     }
 }

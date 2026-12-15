@@ -2,6 +2,8 @@
 
 `.\tools\deploy-gui\start.bat`
 
+배포 GUI는 처음 보는 서버 호스트 키를 저장하지 않습니다. `tools/deploy-gui/known_hosts`(또는 `config.json`의 `known_hosts`)에 운영 서버 공개키가 미리 있어야 ssh/scp가 동작합니다. 만드는 법은 [배포 GUI README](../tools/deploy-gui/README.md)를 보세요.
+
 클라우드 VM에 linvlib를 올리고 재시작할 때 자주 쓰는 명령 모음입니다.  
 아래 값은 **예시**이므로 본인 환경에 맞게 바꾸세요.
 
@@ -216,10 +218,10 @@ RUST_LOG=info,linvlib=info
 | 변수               | 의미                                               |
 | ---------------- | ------------------------------------------------ |
 | `APP_BASE_URL`   | 인증 메일 링크의 공개 주소. 서버는 `https://linvlib.cloud`     |
-| `EMAIL_DEV_MODE` | `true`이고 루프백에 바인드된 경우에만 응답에 인증 토큰을 넣음. **운영은** `false` |
+| `EMAIL_DEV_MODE` | `true`이고 프로세스가 루프백에만 바인드된 경우에만 API에 인증 토큰. **운영은** `false`. 공개 바인드에서는 무시 |
 | `ADMIN_EMAIL`    | 이 주소로 가입 시 관리자 + 이메일 인증 생략                       |
 | `BIND_ADDR`      | 앱 리슨 주소. nginx 뒤에서 `0.0.0.0:3000`                |
-| `SMTP_*`         | 인증·재설정 메일. 비어 있으면 메일을 보내지 않고 토큰도 응답에 넣지 않음 |
+| `SMTP_*`         | 인증 메일 발송. 운영에서는 설정할 것. 비어 있어도 API JSON에는 토큰을 넣지 않음 |
 
 
 systemd 유닛에 `WorkingDirectory=/home/ubuntu/linvlib`가 있어야 `.env`를 그 경로에서 읽습니다. 기동이 이상하면 유닛을 확인하세요.

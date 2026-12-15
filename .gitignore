@@ -13,8 +13,9 @@ linvlib.db-*
 /backups/
 /work/
 
-# Local deploy GUI secrets
+# Local deploy GUI secrets and the pinned production host key
 tools/deploy-gui/config.json
+tools/deploy-gui/known_hosts
 tools/deploy-gui/_uploads/
 
 # OS / editor

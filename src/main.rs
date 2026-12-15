@@ -18,14 +18,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let config = Config::from_env()?;
-    if config.email_dev_mode && !config.expose_auth_tokens() {
+    if config.email_dev_mode && !config.exposes_auth_tokens() {
         tracing::warn!(
             bind_addr = %config.bind_addr,
-            "EMAIL_DEV_MODE is set, but auth tokens are withheld because BIND_ADDR is not loopback"
+            "EMAIL_DEV_MODE is set but auth tokens stay out of API responses because the bind address is not loopback"
         );
-    }
-    if config.smtp_host.is_none() && !config.expose_auth_tokens() {
-        tracing::warn!("SMTP_HOST is unset; verification and password-reset mail will not be sent");
     }
     let options = SqliteConnectOptions::from_str(&config.database_url)?.create_if_missing(true);
     let pool = SqlitePoolOptions::new()
