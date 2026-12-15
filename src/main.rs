@@ -18,6 +18,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let config = Config::from_env()?;
+    if config.email_dev_mode && !config.exposes_auth_tokens() {
+        tracing::warn!(
+            bind_addr = %config.bind_addr,
+            "EMAIL_DEV_MODE is set but auth tokens stay out of API responses because the bind address is not loopback"
+        );
+    }
     let options = SqliteConnectOptions::from_str(&config.database_url)?.create_if_missing(true);
     let pool = SqlitePoolOptions::new()
         .max_connections(5)
