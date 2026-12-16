@@ -49,8 +49,9 @@ pub(crate) fn parse_date_pub(value: Option<&str>) -> Option<NaiveDate> {
 
 pub async fn create_manual_series(
     state: &AppState,
-    body: ManualSeriesRequest,
+    mut body: ManualSeriesRequest,
 ) -> AppResult<ImportResponse> {
+    crate::safe_url::sanitize_manual_request(&mut body)?;
     let title = body.title.trim();
     if title.is_empty() {
         return Err(AppError::BadRequest("title is required".into()));

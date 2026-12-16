@@ -79,6 +79,10 @@ struct RawNormalize {
     sangha_extract: String,
     chapter_label: String,
     #[serde(default)]
+    channel_tag_patterns: Vec<String>,
+    #[serde(default)]
+    rental_patterns: Vec<String>,
+    #[serde(default)]
     base_volume_extract_patterns: Vec<String>,
 }
 
@@ -230,6 +234,8 @@ pub struct TitleRules {
     story_part_extract: Regex,
     sangha_extract: Regex,
     chapter_label: Regex,
+    channel_tag_patterns: Vec<Regex>,
+    rental_patterns: Vec<Regex>,
     base_volume_extract: Vec<Regex>,
     edition: RawEditionScoring,
     arcs: Vec<CompiledArc>,
@@ -428,6 +434,18 @@ impl TitleRules {
             )?,
             sangha_extract: re(&raw.normalize.sangha_extract, "normalize.sangha_extract")?,
             chapter_label: re(&raw.normalize.chapter_label, "normalize.chapter_label")?,
+            channel_tag_patterns: raw
+                .normalize
+                .channel_tag_patterns
+                .iter()
+                .map(|p| re(p, "normalize.channel_tag_patterns"))
+                .collect::<Result<Vec<_>, _>>()?,
+            rental_patterns: raw
+                .normalize
+                .rental_patterns
+                .iter()
+                .map(|p| re(p, "normalize.rental_patterns"))
+                .collect::<Result<Vec<_>, _>>()?,
             base_volume_extract,
             edition: raw.edition_scoring,
             arcs,
@@ -485,8 +503,33 @@ impl TitleRules {
             .any(|m| title.contains(m))
     }
 
+    /// `[대여]`, `(대여)`, `[GL]`, `[소설]` 같은 판매·장르 표지를 뺀다.
+    pub fn strip_channel_tags(&self, title: &str) -> String {
+        let mut result = title.to_string();
+        for _ in 0..4 {
+            let mut next = result.clone();
+            for re in &self.channel_tag_patterns {
+                next = re.replace_all(&next, " ").into_owned();
+            }
+            next = Regex::new(r"\s+")
+                .unwrap()
+                .replace_all(&next, " ")
+                .trim()
+                .to_string();
+            if next == result {
+                break;
+            }
+            result = next;
+        }
+        result
+    }
+
+    pub fn is_rental_title(&self, title: &str) -> bool {
+        self.rental_patterns.iter().any(|re| re.is_match(title))
+    }
+
     pub fn strip_imprint_suffix(&self, title: &str) -> String {
-        let mut result = title.trim().to_string();
+        let mut result = self.strip_channel_tags(title.trim());
         result = result
             .replace("&quot;", "\"")
             .replace("&#34;", "\"")
@@ -507,7 +550,8 @@ impl TitleRules {
             .replace('\u{2018}', "'")
             .replace('\u{2019}', "'")
             .replace('\u{ff02}', "\"")
-            .replace('\u{ff07}', "'");
+            .replace('\u{ff07}', "'")
+            .replace('"', "");
         result = Regex::new(r"\s+")
             .unwrap()
             .replace_all(&result, " ")
@@ -686,6 +730,9 @@ impl TitleRules {
         if self.is_limited_edition(title) {
             score += e.limited_penalty;
         }
+        if self.is_rental_title(title) {
+            score -= 30;
+        }
         score
     }
 
@@ -807,10 +854,11 @@ impl TitleRules {
     }
 
     pub fn extract_volume_parts(&self, title: &str) -> Option<(i64, u8)> {
-        if self.should_skip_volume_number(title) {
+        let title = self.strip_channel_tags(title);
+        if self.should_skip_volume_number(&title) {
             return None;
         }
-        let stripped = self.school_year_strip.replace_all(title, " ").to_string();
+        let stripped = self.school_year_strip.replace_all(&title, " ").to_string();
         let stripped = self
             .story_part_for_volume
             .replace_all(&stripped, " ")
@@ -1123,6 +1171,44 @@ mod tests {
                 0
             ),
             "7.5권"
+        );
+    }
+
+    #[test]
+    fn channel_tags_join_the_main_series() {
+        let rules = TitleRules::embedded();
+        assert_eq!(
+            rules.normalize_series_title("[대여] 비탄의 아리아 39권"),
+            "비탄의 아리아"
+        );
+        assert_eq!(
+            rules.normalize_series_title("비탄의 아리아 39권 (대여)"),
+            "비탄의 아리아"
+        );
+        assert_eq!(
+            rules.normalize_series_title("[GL] 내가 연인이 될 수 있을 리 없잖아 08권"),
+            "내가 연인이 될 수 있을 리 없잖아"
+        );
+        assert_eq!(
+            rules.normalize_series_title("[소설] 신의 정원이 딸린 쿠스노키 저택 08권"),
+            "신의 정원이 딸린 쿠스노키 저택"
+        );
+        assert_eq!(
+            rules.normalize_series_title("소설 하야테처럼!"),
+            "소설 하야테처럼!"
+        );
+        assert_eq!(
+            rules.clean_volume_title("[대여] 비탄의 아리아 39권"),
+            "비탄의 아리아 39권"
+        );
+        assert!(rules
+            .clean_volume_title("카노콘 7 - 안녕, 늑대여")
+            .contains("늑대여"));
+        assert!(rules.is_rental_title("[대여] 비탄의 아리아 39권"));
+        assert!(!rules.is_rental_title("카노콘 7 - 안녕, 늑대여"));
+        assert_eq!(
+            rules.extract_volume_parts("[대여] 비탄의 아리아 39권"),
+            Some((39, 0))
         );
     }
 }

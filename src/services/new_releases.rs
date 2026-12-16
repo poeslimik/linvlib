@@ -11,10 +11,10 @@ use tokio::time::sleep;
 use uuid::Uuid;
 
 use crate::{
-    error::AppResult,
+    error::{AppError, AppResult},
     models::{NewReleaseRefreshResult, RefreshStartResponse},
     repositories,
-    services::catalog::{self, group, group::CatalogVolume, yes24},
+    services::catalog::{group, group::CatalogVolume, yes24},
     state::AppState,
 };
 
@@ -107,23 +107,27 @@ pub async fn refresh(state: &AppState) -> AppResult<NewReleaseRefreshResult> {
     let items = yes24::fetch_new_release_items(state).await?;
     let scanned_items = items.len() as i64;
 
-    // series_id -> (title, series_key)
-    let mut matched_jobs: HashMap<Uuid, (String, String)> = HashMap::new();
+    let mut matched_jobs: HashMap<Uuid, MatchedSeries> = HashMap::new();
     let mut suggestion_items: HashMap<String, CatalogVolume> = HashMap::new();
 
     for item in items {
         match resolve_catalog_match(state, &item).await? {
             Some((series_id, title, catalog_key)) => {
-                matched_jobs
-                    .entry(series_id)
-                    .or_insert_with(|| (title, catalog_key));
+                remember_matched(&mut matched_jobs, series_id, title, catalog_key, item);
             }
             None => {
                 if state.title_rules.is_bundle_or_set(&item.title) {
                     continue;
                 }
                 let key = suggestion_key_for_item(&item);
-                suggestion_items.entry(key).or_insert(item);
+                suggestion_items
+                    .entry(key)
+                    .and_modify(|existing| {
+                        if group::prefer_same_isbn_title(&item.title, &existing.title) {
+                            *existing = item.clone();
+                        }
+                    })
+                    .or_insert(item);
             }
         }
     }
@@ -141,6 +145,11 @@ pub async fn refresh(state: &AppState) -> AppResult<NewReleaseRefreshResult> {
     if let Ok(n) = dismiss_pending_bundles_and_normalized_matches(state).await {
         if n > 0 {
             tracing::info!(dismissed = n, "dismissed bundle or normalized-title suggestions");
+        }
+    }
+    if let Ok(n) = cleanup_stored_suggestions(state).await {
+        if n > 0 {
+            tracing::info!(changed = n, "collapsed duplicate new-release suggestions");
         }
     }
 
@@ -161,7 +170,44 @@ pub async fn refresh(state: &AppState) -> AppResult<NewReleaseRefreshResult> {
     })
 }
 
+struct MatchedSeries {
+    title: String,
+    series_key: String,
+    items: Vec<CatalogVolume>,
+}
+
+fn remember_matched(
+    jobs: &mut HashMap<Uuid, MatchedSeries>,
+    series_id: Uuid,
+    title: String,
+    series_key: String,
+    item: CatalogVolume,
+) {
+    let job = jobs.entry(series_id).or_insert_with(|| MatchedSeries {
+        title,
+        series_key,
+        items: Vec::new(),
+    });
+    let external = group::volume_external_id(&item);
+    if let Some(existing) = job
+        .items
+        .iter_mut()
+        .find(|existing| group::volume_external_id(existing) == external)
+    {
+        if group::prefer_same_isbn_title(&item.title, &existing.title) {
+            *existing = item;
+        }
+    } else {
+        job.items.push(item);
+    }
+}
+
+/// One suggestion row per normalized series, not per goods id.
 fn suggestion_key_for_item(item: &CatalogVolume) -> String {
+    let title = group::normalize_series_title(&item.title);
+    if !title.is_empty() {
+        return format!("title:{title}");
+    }
     if let Some(stored) = item
         .stored_item_id
         .as_deref()
@@ -173,21 +219,12 @@ fn suggestion_key_for_item(item: &CatalogVolume) -> String {
     if !item.isbn13.trim().is_empty() {
         return format!("isbn:{}", item.isbn13.trim());
     }
-    let title = group::normalize_series_title(&item.title);
-    if !title.is_empty() {
-        format!("title:{title}")
-    } else {
-        format!("id:{}", item.item_id)
-    }
+    format!("id:{}", item.item_id)
 }
 
 fn optional_trim(value: &str) -> Option<&str> {
     let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
 async fn resolve_catalog_match(
@@ -270,11 +307,8 @@ async fn upsert_suggestions(
         if title.is_empty() {
             title = item.title.clone();
         }
-        let series_key = if !normalized.is_empty() {
-            Some(format!("title:{normalized}"))
-        } else {
-            None
-        };
+        let series_key = (!normalized.is_empty()).then_some(format!("title:{normalized}"));
+
         repositories::upsert_new_release_suggestion(
             &state.pool,
             key,
@@ -290,6 +324,118 @@ async fn upsert_suggestions(
         suggested += 1;
     }
     Ok(suggested)
+}
+
+/// Hide or import every pending row of the same normalized series.
+pub async fn set_suggestion_family_status(
+    state: &AppState,
+    id: Uuid,
+    status: &str,
+) -> AppResult<()> {
+    let suggestion = repositories::find_new_release_suggestion(&state.pool, id)
+        .await?
+        .ok_or_else(|| AppError::NotFound("suggestion not found".into()))?;
+    let norm = state.title_rules.normalize_series_title(&suggestion.title);
+    let rows = repositories::list_suggestion_identities(&state.pool).await?;
+    let mut touched = false;
+    for row in rows {
+        let same = row.id == id
+            || (!norm.is_empty() && state.title_rules.normalize_series_title(&row.title) == norm);
+        if !same || row.status == status {
+            continue;
+        }
+        if status == "imported" && row.status == "dismissed" && row.id != id {
+            continue;
+        }
+        if status == "dismissed" && row.status != "pending" && row.id != id {
+            continue;
+        }
+        repositories::set_new_release_suggestion_status(&state.pool, row.id, status).await?;
+        touched = true;
+    }
+    if !touched && suggestion.status != status {
+        repositories::set_new_release_suggestion_status(&state.pool, id, status).await?;
+    }
+    Ok(())
+}
+
+/// One pending row per series. A hidden sibling hides the rest. Catalog matches are hidden.
+pub async fn cleanup_stored_suggestions(state: &AppState) -> AppResult<u64> {
+    let rows = repositories::list_suggestion_identities(&state.pool).await?;
+    let mut groups: HashMap<String, Vec<repositories::SuggestionIdentity>> = HashMap::new();
+    for row in rows {
+        let norm = state.title_rules.normalize_series_title(&row.title);
+        let key = if norm.is_empty() {
+            format!("id:{}", row.id)
+        } else {
+            norm
+        };
+        groups.entry(key).or_default().push(row);
+    }
+
+    let mut changed = 0;
+    for (norm, group) in groups {
+        if norm.starts_with("id:") {
+            continue;
+        }
+        let known = repositories::find_series_by_normalized_title(&state.pool, &norm)
+            .await?
+            .is_some();
+        let bundle = group
+            .iter()
+            .any(|row| state.title_rules.is_bundle_or_set(&row.title));
+        let settled = group
+            .iter()
+            .any(|row| row.status == "dismissed" || row.status == "imported");
+        if known || bundle || settled {
+            for row in group.iter().filter(|row| row.status == "pending") {
+                repositories::set_new_release_suggestion_status(&state.pool, row.id, "dismissed")
+                    .await?;
+                changed += 1;
+            }
+            continue;
+        }
+
+        let desired_key = format!("title:{norm}");
+        let mut pending: Vec<_> = group
+            .into_iter()
+            .filter(|row| row.status == "pending")
+            .collect();
+        if pending.is_empty() {
+            continue;
+        }
+        pending.sort_by(|a, b| {
+            let a_canon = a.suggestion_key == desired_key;
+            let b_canon = b.suggestion_key == desired_key;
+            b_canon
+                .cmp(&a_canon)
+                .then_with(|| b.last_seen_at.cmp(&a.last_seen_at))
+        });
+        let keeper = pending.remove(0);
+        for row in pending {
+            repositories::delete_new_release_suggestion(&state.pool, row.id).await?;
+            changed += 1;
+        }
+        if keeper.title != norm || keeper.suggestion_key != desired_key {
+            let owner =
+                repositories::find_suggestion_id_by_key(&state.pool, &desired_key).await?;
+            let key = if owner.is_none() || owner == Some(keeper.id) {
+                desired_key.as_str()
+            } else {
+                keeper.suggestion_key.as_str()
+            };
+            repositories::update_suggestion_identity(
+                &state.pool,
+                keeper.id,
+                key,
+                &norm,
+                Some(desired_key.as_str()),
+            )
+            .await?;
+            changed += 1;
+        }
+    }
+    Ok(changed)
 }
 
 /// Pending rows already stored under a slightly different title, and bundle products.
@@ -313,7 +459,7 @@ async fn dismiss_pending_bundles_and_normalized_matches(state: &AppState) -> App
 
 async fn refresh_matched(
     state: &AppState,
-    matched_jobs: HashMap<Uuid, (String, String)>,
+    matched_jobs: HashMap<Uuid, MatchedSeries>,
     scanned_items: i64,
     suggested: i64,
 ) -> AppResult<(i64, i64, String)> {
@@ -321,23 +467,27 @@ async fn refresh_matched(
     let mut refreshed = 0i64;
     let mut failed = 0i64;
 
-    for (idx, (series_id, (title, series_key))) in matched_jobs.into_iter().enumerate() {
+    for (idx, (series_id, job)) in matched_jobs.into_iter().enumerate() {
         if idx > 0 {
             sleep(Duration::from_millis(250)).await;
         }
 
-        let import_key = if series_key.starts_with("title:") {
-            series_key.clone()
+        let title = job.title;
+        let import_key = if job.series_key.starts_with("title:") {
+            job.series_key
         } else {
             format!("title:{}", group::normalize_series_title(&title))
         };
 
-        match catalog::import_series(state, Some(import_key), Vec::new(), Some(title.clone()))
-            .await
+        match yes24::import_series_with_volumes(
+            state,
+            Some(import_key),
+            Some(title.clone()),
+            job.items,
+        )
+        .await
         {
-            Ok(_) => {
-                refreshed += 1;
-            }
+            Ok(_) => refreshed += 1,
             Err(err) => {
                 failed += 1;
                 tracing::warn!(%series_id, %title, error = %err, "new-release refresh failed");

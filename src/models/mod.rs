@@ -17,16 +17,11 @@ pub const PUBLISH_STATUSES: &[&str] = &[
 ];
 
 pub fn normalize_publish_status(raw: &str) -> Option<&'static str> {
-    match raw.trim() {
-        "complete" => Some("complete"),
-        "complete_partial" => Some("complete_partial"),
-        "complete_stalled" => Some("complete_stalled"),
-        "ongoing" => Some("ongoing"),
-        "ongoing_stalled" => Some("ongoing_stalled"),
-        "hiatus" => Some("hiatus"),
-        "hiatus_done" => Some("hiatus_done"),
-        _ => None,
-    }
+    let trimmed = raw.trim();
+    PUBLISH_STATUSES
+        .iter()
+        .copied()
+        .find(|&status| status == trimmed)
 }
 
 pub fn publish_status_label(status: &str) -> &'static str {

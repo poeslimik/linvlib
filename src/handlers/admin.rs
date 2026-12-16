@@ -118,7 +118,7 @@ pub async fn dismiss_new_release_suggestion(
     AdminUser(_admin): AdminUser,
     Path(id): Path<uuid::Uuid>,
 ) -> AppResult<Json<serde_json::Value>> {
-    repositories::set_new_release_suggestion_status(&state.pool, id, "dismissed").await?;
+    new_releases::set_suggestion_family_status(&state, id, "dismissed").await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -144,7 +144,7 @@ pub async fn import_new_release_suggestion(
         Some(suggestion.title.clone()),
     )
     .await?;
-    repositories::set_new_release_suggestion_status(&state.pool, id, "imported").await?;
+    new_releases::set_suggestion_family_status(&state, id, "imported").await?;
     Ok(Json(response))
 }
 
@@ -176,10 +176,7 @@ pub async fn download_backup(
     AdminUser(_admin): AdminUser,
     Path(name): Path<String>,
 ) -> AppResult<Response> {
-    let path = backup::backup_path(&state, &name)?;
-    if !path.exists() {
-        return Err(AppError::NotFound(format!("backup {name}")));
-    }
+    let path = backup::verified_backup_file(&state, &name).await?;
     let file = File::open(&path)
         .await
         .map_err(|e| AppError::Internal(format!("open backup: {e}")))?;

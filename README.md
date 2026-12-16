@@ -27,7 +27,8 @@
 
 ```bash
 cp .env.example .env
-# JWT_SECRET, YES24_API_KEY 필수. ADMIN_EMAIL이면 그 계정이 관리자.
+# JWT_SECRET 을 32바이트 이상 임의 값으로 바꾸고 YES24_API_KEY 를 채웁니다.
+# ADMIN_EMAIL 은 그 주소가 이메일 인증을 마친 뒤에만 관리자가 됩니다.
 cargo run
 ```
 
@@ -116,18 +117,19 @@ linvlib/
 | 변수                                  | 설명                    | 기본                                  |
 | ----------------------------------- | --------------------- | ----------------------------------- |
 | `DATABASE_URL`                      | SQLite URL            | `sqlite:linvlib.db`                 |
-| `JWT_SECRET`                        | JWT 서명 비밀키            | **필수**                              |
+| `JWT_SECRET`                        | JWT 서명 비밀키 (32바이트 이상, placeholder 거부) | **필수**                  |
 | `JWT_EXPIRY_HOURS`                  | 토큰 유효 시간              | `168`                               |
 | `YES24_API_KEY`                     | 예스24 Open API 키 (`X-Api-Key`) | **필수**                         |
 |                                      | 호출 한도: 초당 10 · 일 soft 19,500 / hard 20,000 (KST) | |
 
-| `ADMIN_EMAIL`                       | 부트스트랩 관리자 이메일         | (없으면 없음)                            |
+| `ADMIN_EMAIL`                       | 이 주소는 이메일 인증 후에만 관리자 | (없으면 없음)                            |
 | `APP_BASE_URL`                      | 메일 링크용 공개 URL         | `http://localhost:3000`             |
 | `BIND_ADDR`                         | listen 주소             | `0.0.0.0:3000`                      |
+| `TRUSTED_PROXIES`                   | 클라이언트 IP 헤더를 믿을 프록시 | `127.0.0.1,::1`                     |
 | `BACKUP_DIR` / `BACKUP_RETAIN_DAYS` | DB 백업                 | `backups` / `14`                    |
 | `DISCORD_STATUS_WEBHOOK_URL`        | 신간 갱신 직후 일일 상태 보고   | (선택)                                |
 | `TITLE_RULES_PATH`                  | 제목 규칙                 | `config/title_rules.toml`           |
-| `EMAIL_DEV_MODE`                    | 인증 토큰을 API에 포함        | SMTP 없으면 `true`                     |
+| `EMAIL_DEV_MODE`                    | 인증·재설정 토큰을 API에 포함. localhost에서만 허용 | `false`          |
 | `SMTP_*`                            | 인증·비밀번호 재설정 메일        | (선택)                                |
 | `RUST_LOG`                          | 로그 필터                 | `info,linvlib=info,tower_http=info` |
 

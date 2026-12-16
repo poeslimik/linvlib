@@ -93,7 +93,7 @@ where
         }
 
         fn visit_u64<E: de::Error>(self, v: u64) -> Result<i64, E> {
-            i64::try_from(v).map_err(E::custom)
+            v.try_into().map_err(E::custom)
         }
 
         fn visit_str<E: de::Error>(self, v: &str) -> Result<i64, E> {
@@ -118,7 +118,7 @@ pub async fn search_grouped_series(
 ) -> AppResult<Vec<GroupedSeries>> {
     let items = search_as_catalog_volumes(state, query).await?;
     if items.is_empty() {
-        return Ok(vec![]);
+        return Ok(Vec::new());
     }
     Ok(group::group_by_series_with(items, state.title_rules.as_ref()))
 }
@@ -128,8 +128,26 @@ pub async fn import_series(
     series_key: Option<String>,
     title_hint: Option<String>,
 ) -> AppResult<ImportResponse> {
-    let series_key = series_key
-        .ok_or_else(|| AppError::BadRequest("series key is required".into()))?;
+    import_series_with_volumes(state, series_key, title_hint, Vec::new()).await
+}
+
+/// Import a series, also keeping `extras` (new-release ebooks the BOOK search can miss).
+pub async fn import_series_with_volumes(
+    state: &AppState,
+    series_key: Option<String>,
+    title_hint: Option<String>,
+    extras: Vec<CatalogVolume>,
+) -> AppResult<ImportResponse> {
+    let series_key = match series_key.filter(|key| !key.trim().is_empty()) {
+        Some(key) => key,
+        None => {
+            let norm = group::normalize_series_title(title_hint.as_deref().unwrap_or(""));
+            if norm.is_empty() {
+                return Err(AppError::BadRequest("series key is required".into()));
+            }
+            format!("title:{norm}")
+        }
+    };
     if series_key.starts_with("item:") || series_key.starts_with("manual:") {
         return Err(AppError::NotFound("series not found in yes24".into()));
     }
@@ -144,8 +162,8 @@ pub async fn import_series(
             items.extend(extra);
         }
     }
-    let mut seen = std::collections::HashSet::new();
-    items.retain(|item| seen.insert(group::volume_external_id(item)));
+    items.extend(extras);
+    items = retain_preferred_volumes(items);
 
     let covered_ebooks = group::ebooks_covered_by_paper(&items);
     let groups = group::group_by_series_with(items, state.title_rules.as_ref());
@@ -181,9 +199,7 @@ async fn persist_group(
         .await?
         .or(repositories::find_series_by_aladin_id(&state.pool, &group.aladin_series_id).await?);
 
-    let series = if let Some(existing) = existing {
-        existing
-    } else {
+    let series = existing.unwrap_or( {
         repositories::upsert_series_with_cover(
             &state.pool,
             Uuid::new_v4(),
@@ -196,7 +212,7 @@ async fn persist_group(
             None,
         )
         .await?
-    };
+    });
 
     let existing_count = repositories::count_volumes(&state.pool, series.id).await?;
     if existing_count == 0 {
@@ -211,11 +227,7 @@ async fn persist_group(
                 group::non_empty(&item.cover).as_deref(),
                 group::parse_pub_date(&item.pub_date),
                 &group::volume_external_id(item),
-                if item.isbn13.is_empty() {
-                    None
-                } else {
-                    Some(item.isbn13.as_str())
-                },
+                (!item.isbn13.is_empty()).then_some(item.isbn13.as_str()),
             )
             .await?;
         }
@@ -236,11 +248,7 @@ async fn persist_group(
                     group::non_empty(&item.cover).as_deref(),
                     group::parse_pub_date(&item.pub_date),
                     &item_id,
-                    if item.isbn13.is_empty() {
-                        None
-                    } else {
-                        Some(item.isbn13.as_str())
-                    },
+                    (!item.isbn13.is_empty()).then_some(item.isbn13.as_str()),
                 )
                 .await?;
                 continue;
@@ -254,11 +262,7 @@ async fn persist_group(
                 group::non_empty(&item.cover).as_deref(),
                 group::parse_pub_date(&item.pub_date),
                 &item_id,
-                if item.isbn13.is_empty() {
-                    None
-                } else {
-                    Some(item.isbn13.as_str())
-                },
+                (!item.isbn13.is_empty()).then_some(item.isbn13.as_str()),
             )
             .await?;
             next += 1;
@@ -310,23 +314,29 @@ pub async fn search_as_catalog_volumes(
 pub async fn search_items(state: &AppState, query: &str) -> AppResult<Vec<CatalogItem>> {
     let query = query.trim();
     if query.is_empty() {
-        return Ok(vec![]);
+        return Ok(Vec::new());
     }
 
-    let mut items = search_items_raw(state, query, "BOOK", "RELATION").await?;
-    if items.len() < 10 {
-        let extra = search_items_raw(state, query, "ALL", "DEFAULT").await?;
-        items.extend(extra);
-    }
+    let mut items = search_items_every_category(state, query, "RELATION").await?;
     for alt in state.title_rules.alternate_search_queries(query, None) {
         if alt == query {
             continue;
         }
-        items.extend(search_items_raw(state, &alt, "BOOK", "RELATION").await?);
+        items.extend(search_items_every_category(state, &alt, "RELATION").await?);
     }
 
-    let mut seen = std::collections::HashSet::new();
-    items.retain(|item| seen.insert(item.item_key.clone()));
+    Ok(retain_preferred_items(items))
+}
+
+/// Paper search alone misses ebook-only volumes. `ALL` is merged in even when
+/// the paper result is already long.
+async fn search_items_every_category(
+    state: &AppState,
+    query: &str,
+    sort: &str,
+) -> AppResult<Vec<super::CatalogItem>> {
+    let mut items = search_items_raw(state, query, "BOOK", sort).await?;
+    items.extend(search_items_raw(state, query, "ALL", sort).await?);
     Ok(items)
 }
 
@@ -336,7 +346,7 @@ pub async fn fetch_new_release_items(state: &AppState) -> AppResult<Vec<CatalogV
     let start = today - Duration::days(2);
 
     let mut all = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut index = std::collections::HashMap::new();
 
     for category_id in LN_CATEGORY_IDS {
         let batch = fetch_category_new_products(state, category_id).await?;
@@ -344,14 +354,12 @@ pub async fn fetch_new_release_items(state: &AppState) -> AppResult<Vec<CatalogV
             if !is_recent_enough(&item.pub_date, start, today) {
                 continue;
             }
-            if seen.insert(item.item_key.clone()) {
-                all.push(item);
-            }
+            upsert_preferred_item(&mut all, &mut index, item);
         }
     }
 
     for imprint in LN_IMPRINTS {
-        let batch = search_items_raw(state, imprint, "BOOK", "RECENT").await?;
+        let batch = search_items_every_category(state, imprint, "RECENT").await?;
         for item in batch {
             if !publisher_matches_imprint(&item.publisher, imprint) {
                 continue;
@@ -359,9 +367,7 @@ pub async fn fetch_new_release_items(state: &AppState) -> AppResult<Vec<CatalogV
             if !is_recent_enough(&item.pub_date, start, today) {
                 continue;
             }
-            if seen.insert(item.item_key.clone()) {
-                all.push(item);
-            }
+            upsert_preferred_item(&mut all, &mut index, item);
         }
     }
 
@@ -460,7 +466,8 @@ async fn parse_list_response(
 ) -> AppResult<(Vec<Yes24Item>, i64, i64)> {
     let status = response.status();
     let parsed: Yes24Envelope = response.json().await.map_err(|err| {
-        AppError::Internal(format!("Yes24 API returned invalid JSON: {err}"))
+        tracing::warn!(error = %err, "Yes24 API returned invalid JSON");
+        AppError::Upstream("Yes24 API returned invalid JSON".into())
     })?;
 
     let error_code = parsed.error_code.as_deref().unwrap_or("");
@@ -481,7 +488,8 @@ async fn parse_list_response(
         } else {
             format!(" ({error_code})")
         };
-        return Err(AppError::Internal(format!("Yes24 API{code}: {message}")));
+        let message = sanitize_upstream_message(&message);
+        return Err(AppError::Upstream(format!("Yes24 API{code}: {message}")));
     }
 
     let data = parsed.data.unwrap_or(Yes24ListData {
@@ -490,6 +498,10 @@ async fn parse_list_response(
         total_count: 0,
     });
     Ok((data.items, data.total_count, data.page_size.max(1)))
+}
+
+fn sanitize_upstream_message(message: &str) -> String {
+    message.chars().take(180).map(|ch| if ch.is_control() { ' ' } else { ch }).collect::<String>().trim().to_string()
 }
 
 fn item_to_catalog(item: Yes24Item) -> Option<CatalogItem> {
@@ -523,13 +535,7 @@ fn item_to_catalog(item: Yes24Item) -> Option<CatalogItem> {
 
 fn normalize_isbn13(raw: &str) -> Option<String> {
     let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
-    if digits.len() == 13 && (digits.starts_with("978") || digits.starts_with("979")) {
-        Some(digits)
-    } else if digits.len() == 13 {
-        Some(digits)
-    } else {
-        None
-    }
+    (digits.len() == 13).then_some(digits)
 }
 
 fn parse_publish_date(raw: &str) -> String {
@@ -548,10 +554,7 @@ fn parse_publish_date(raw: &str) -> String {
 }
 
 fn is_recent_enough(pub_date: &str, start: NaiveDate, end: NaiveDate) -> bool {
-    match group::parse_pub_date(pub_date) {
-        Some(d) => d >= start && d <= end,
-        None => false,
-    }
+    group::parse_pub_date(pub_date).map_or(false, |d| d >= start && d <= end)
 }
 
 fn publisher_matches_imprint(publisher: &str, imprint: &str) -> bool {
@@ -559,12 +562,51 @@ fn publisher_matches_imprint(publisher: &str, imprint: &str) -> bool {
 }
 
 fn non_empty_owned(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+    match value.trim() {
+        "" => None,
+        trimmed => Some(trimmed.into())
     }
+}
+
+fn upsert_preferred_item(
+    items: &mut Vec<super::CatalogItem>,
+    index: &mut std::collections::HashMap<String, usize>,
+    item: super::CatalogItem,
+) {
+    if let Some(&pos) = index.get(&item.item_key) {
+        if group::prefer_same_isbn_title(&item.title, &items[pos].title) {
+            items[pos] = item;
+        }
+    } else {
+        index.insert(item.item_key.clone(), items.len());
+        items.push(item);
+    }
+}
+
+fn retain_preferred_items(items: Vec<super::CatalogItem>) -> Vec<super::CatalogItem> {
+    let mut index = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    for item in items {
+        upsert_preferred_item(&mut out, &mut index, item);
+    }
+    out
+}
+
+fn retain_preferred_volumes(items: Vec<CatalogVolume>) -> Vec<CatalogVolume> {
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut out: Vec<CatalogVolume> = Vec::new();
+    for item in items {
+        let key = group::volume_external_id(&item);
+        if let Some(&pos) = index.get(&key) {
+            if group::prefer_same_isbn_title(&item.title, &out[pos].title) {
+                out[pos] = item;
+            }
+        } else {
+            index.insert(key, out.len());
+            out.push(item);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

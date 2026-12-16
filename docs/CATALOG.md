@@ -66,8 +66,8 @@ DB 컬럼명 `aladin_series_id` / `aladin_item_id` 는 역사적 이름입니다
 
 ## 가져오기 검색
 
-1. 예스24 `itemList` (`category=BOOK`, `sort=RELATION`)
-2. 결과가 적으면 `category=ALL` 보강, `title_rules` 보조 쿼리
+1. 예스24 `itemList` (`category=BOOK`와 `category=ALL`, `sort=RELATION`)
+2. `title_rules` 보조 쿼리도 같은 두 범주로 검색
 3. LN 후보만 유지 → `title_rules` 로 시리즈 그룹 (`title:…`)
 4. 응답 `sources`: `["yes24"]`
 
@@ -82,7 +82,7 @@ DB 컬럼명 `aladin_series_id` / `aladin_item_id` 는 역사적 이름입니다
 매일 **23:30 KST** (또는 관리자 「지금 신간 갱신」). 스케줄 실행이 끝나면 Discord 일일 상태를 한 번 보냅니다(웹훅이 있을 때). 관리자가 직접 돌린 갱신은 보내지 않습니다.
 
 1. LN 카테고리 `newproduct` (`001001008`, `017001063`)
-2. LN 임프린트별 `itemList` (`sort=RECENT`) — 최근 ~3일 KST 출간일
+2. LN 임프린트별 `itemList` (`category=BOOK`와 `ALL`, `sort=RECENT`) — 최근 ~3일 KST 출간일
 3. LN 후보 필터
 4. ISBN 또는 정리된 제목으로 카탈로그 매칭 → `catalog::import_series` 갱신
 5. 없으면 `new_release_suggestions` (관리 → 추천)

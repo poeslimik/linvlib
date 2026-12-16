@@ -5,6 +5,7 @@ pub mod handlers;
 pub mod models;
 pub mod repositories;
 pub mod routes;
+pub mod safe_url;
 pub mod search_text;
 pub mod services;
 pub mod state;

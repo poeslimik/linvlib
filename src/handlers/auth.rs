@@ -39,20 +39,29 @@ pub async fn login(
     ClientIp(ip): ClientIp,
     Json(body): Json<LoginRequest>,
 ) -> AppResult<Json<AuthResponse>> {
-    state
-        .auth_rate_limiter
-        .check_login(&ip, body.email.trim())?;
+    let email = body.email.trim();
+    if email.len() > 320 || body.password.len() > 128 {
+        state.auth_rate_limiter.check_login(&ip, "")?;
+        return Err(AppError::Unauthorized);
+    }
+    state.auth_rate_limiter.check_login(&ip, email)?;
 
-    let user = users::find_by_email(&state.pool, body.email.trim())
-        .await?
-        .ok_or(AppError::Unauthorized)?;
-
-    if !auth::verify_password(&body.password, &user.password_hash)? {
+    let user = users::find_by_email(&state.pool, email).await?;
+    let hash = user
+        .as_ref()
+        .map(|user| user.password_hash.as_str())
+        .unwrap_or_else(|| auth::dummy_password_hash());
+    let password_ok = auth::verify_password(&body.password, hash)?;
+    let Some(user) = user else {
+        return Err(AppError::Unauthorized);
+    };
+    if !password_ok {
         return Err(AppError::Unauthorized);
     }
     if !user.email_verified {
         return Err(AppError::EmailNotVerified);
     }
+    users::clear_reset_token(&state.pool, user.id).await?;
 
     let access_token = auth::create_token(
         user.id,

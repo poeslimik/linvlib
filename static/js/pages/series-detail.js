@@ -1,7 +1,7 @@
 import { api } from "../api.js";
 import { getUser } from "../auth.js";
 import { onBeforeLeave } from "../router.js";
-import { shell, cover, escapeHtml, escapeAttr, formatDate, toast, bindLogout, catalogSearchUrl, publishStatusBadge, publishStatusLabel, sortDirectionIcon, seriesListReturnUrl } from "../ui.js";
+import { shell, cover, escapeHtml, escapeAttr, safeHttpUrl, formatDate, toast, bindLogout, catalogSearchUrl, publishStatusBadge, publishStatusLabel, sortDirectionIcon, seriesListReturnUrl } from "../ui.js";
 
 const RATINGS = ["None", "S", "A", "B", "C", "D", "F"];
 
@@ -377,7 +377,7 @@ export async function renderSeriesDetail(root, { id }) {
             ${(() => {
               if (series.is_manual) {
                 const label = (series.source_label || "").trim();
-                const url = (series.source_url || "").trim();
+                const url = safeHttpUrl(series.source_url || "");
                 let body;
                 if (label && url) {
                   body = `<a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(label)}</a>`;

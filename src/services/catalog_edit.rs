@@ -17,8 +17,9 @@ use crate::{
 pub async fn update_series(
     state: &AppState,
     series_id: Uuid,
-    body: ManualSeriesRequest,
+    mut body: ManualSeriesRequest,
 ) -> AppResult<ImportResponse> {
+    crate::safe_url::sanitize_manual_request(&mut body)?;
     let existing = repositories::find_series_by_id(&state.pool, series_id)
         .await?
         .ok_or_else(|| AppError::NotFound("series not found".into()))?;

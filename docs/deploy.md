@@ -219,9 +219,10 @@ RUST_LOG=info,linvlib=info
 | ---------------- | ------------------------------------------------ |
 | `APP_BASE_URL`   | 인증 메일 링크의 공개 주소. 서버는 `https://linvlib.cloud`     |
 | `EMAIL_DEV_MODE` | `true`면 가입 화면에 인증 토큰 링크 노출(개발용). **운영은** `false` |
-| `ADMIN_EMAIL`    | 이 주소로 가입 시 관리자 + 이메일 인증 생략                       |
+| `ADMIN_EMAIL`    | 이 주소는 **메일 인증이 끝난 뒤에만** 관리자가 됩니다. 인증을 건너뛰지 않습니다 |
 | `BIND_ADDR`      | 앱 리슨 주소. nginx 뒤에서 `0.0.0.0:3000`                |
-| `SMTP_*`         | 인증 메일 발송. 비어 있으면 사실상 dev 모드처럼 동작할 수 있음           |
+| `TRUSTED_PROXIES` | 이 IP에서 온 연결만 `X-Forwarded-For` / `X-Real-IP`를 믿습니다. 기본 `127.0.0.1,::1` |
+| `SMTP_*`         | 인증 메일 발송. 비어 있어도 토큰은 API에 넣지 않습니다. 운영은 `EMAIL_DEV_MODE=false` |
 
 
 systemd 유닛에 `WorkingDirectory=/home/ubuntu/linvlib`가 있어야 `.env`를 그 경로에서 읽습니다. 기동이 이상하면 유닛을 확인하세요.
@@ -255,6 +256,14 @@ systemd 유닛이 없다면:
 cd ~/linvlib
 pkill -f './linvlib' || true
 nohup ./linvlib > linvlib.log 2>&1 &
+```
+
+nginx는 클라이언트 주소를 그대로 넘기지 말고 덮어씁니다. 그렇지 않으면 로그인 제한을 우회할 수 있습니다.
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $remote_addr;
 ```
 
 nginx (설정 바꾼 뒤에만):

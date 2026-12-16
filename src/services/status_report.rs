@@ -52,28 +52,25 @@ pub async fn send_after_scheduled_refresh(state: &AppState) {
     );
 
     for attempt in 1..=SEND_ATTEMPTS {
-        match send_status_report(state).await {
-            Ok(()) => {
-                let _ = repositories::set_app_meta(
-                    &state.pool,
-                    LAST_STATUS_REPORT_DATE_KEY,
-                    &today.format("%Y-%m-%d").to_string(),
-                )
-                .await;
-                tracing::info!("Discord status report sent");
-                return;
+        if let Err(err) = send_status_report(state).await {
+            tracing::error!(
+                error = %err,
+                attempt,
+                server_time = %quota::seoul_now_display(),
+                "Discord status report failed"
+            );
+            if attempt < SEND_ATTEMPTS {
+                sleep(SEND_RETRY_DELAY).await;
             }
-            Err(err) => {
-                tracing::error!(
-                    error = %err,
-                    attempt,
-                    server_time = %quota::seoul_now_display(),
-                    "Discord status report failed"
-                );
-                if attempt < SEND_ATTEMPTS {
-                    sleep(SEND_RETRY_DELAY).await;
-                }
-            }
+        } else {
+            let _ = repositories::set_app_meta(
+                &state.pool,
+                LAST_STATUS_REPORT_DATE_KEY,
+                &today.format("%Y-%m-%d").to_string(),
+            )
+            .await;
+            tracing::info!("Discord status report sent");
+            return;
         }
     }
 }
@@ -83,7 +80,7 @@ pub async fn send_status_report(state: &AppState) -> AppResult<()> {
         .config
         .discord_status_webhook_url
         .as_deref()
-        .ok_or_else(|| AppError::Internal("DISCORD_STATUS_WEBHOOK_URL unset".into()))?;
+        .ok_or(AppError::Internal("DISCORD_STATUS_WEBHOOK_URL unset".into()))?;
 
     let pending = repositories::list_catalog_requests_admin(&state.pool, Some("pending"))
         .await?
@@ -93,19 +90,19 @@ pub async fn send_status_report(state: &AppState) -> AppResult<()> {
     let backups = backup::list_backups(state).await.unwrap_or_default();
     let last_refresh_at = repositories::get_app_meta(&state.pool, "last_refresh_at")
         .await?
-        .unwrap_or_else(|| "—".into());
+        .unwrap_or("—".into());
     let last_refresh_note = repositories::get_app_meta(&state.pool, "last_refresh_note")
         .await?
-        .unwrap_or_else(|| "—".into());
+        .unwrap_or("—".into());
     let last_backup_at = repositories::get_app_meta(&state.pool, "last_backup_at")
         .await?
-        .unwrap_or_else(|| "—".into());
+        .unwrap_or("—".into());
     let last_scheduled_refresh = repositories::get_app_meta(
         &state.pool,
         "last_scheduled_refresh_date",
     )
     .await?
-    .unwrap_or_else(|| "—".into());
+    .unwrap_or("—".into());
     let yes24_q = crate::services::yes24_limit::status_today(state).await?;
 
     let color = if pending > 0 {

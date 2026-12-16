@@ -1,7 +1,7 @@
 //! In-memory sliding-window rate limits for auth endpoints.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -29,6 +29,9 @@ const FORGOT_WINDOW: Duration = Duration::from_secs(60 * 60);
 
 const RESET_LIMIT: usize = 20;
 const RESET_WINDOW: Duration = Duration::from_secs(15 * 60);
+
+const MEDIA_LIMIT: usize = 240;
+const MEDIA_WINDOW: Duration = Duration::from_secs(10 * 60);
 
 #[derive(Debug, Default)]
 pub struct AuthRateLimiter {
@@ -79,6 +82,10 @@ impl AuthRateLimiter {
         self.check(&format!("reset:ip:{ip}"), RESET_LIMIT, RESET_WINDOW)
     }
 
+    pub fn check_media(&self, user_id: &str) -> AppResult<()> {
+        self.check(&format!("media:{user_id}"), MEDIA_LIMIT, MEDIA_WINDOW)
+    }
+
     fn check(&self, key: &str, limit: usize, window: Duration) -> AppResult<()> {
         let now = Instant::now();
         let mut map = self
@@ -123,37 +130,62 @@ impl FromRequestParts<AppState> for ClientIp {
 
     async fn from_request_parts(
         parts: &mut Parts,
-        _state: &AppState,
+        state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        if let Some(ip) = forwarded_ip(parts) {
-            return Ok(ClientIp(ip));
-        }
-        if let Some(ConnectInfo(addr)) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
-            return Ok(ClientIp(addr.ip().to_string()));
-        }
-        Ok(ClientIp("unknown".into()))
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ConnectInfo(addr)| addr.ip());
+        let x_real = header_str(parts, "x-real-ip");
+        let xff = header_str(parts, "x-forwarded-for");
+        Ok(ClientIp(resolve_client_ip(
+            peer,
+            &state.config.trusted_proxies,
+            x_real,
+            xff,
+        )))
     }
 }
 
-fn forwarded_ip(parts: &Parts) -> Option<String> {
-    if let Some(value) = parts.headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let ip = value.trim();
-        if !ip.is_empty() {
-            return Some(ip.to_string());
+fn header_str<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
+    parts.headers.get(name).and_then(|value| value.to_str().ok())
+}
+
+/// Use proxy headers only when the TCP peer is a configured trusted proxy.
+/// The rightmost X-Forwarded-For address is the one appended by that proxy.
+pub fn resolve_client_ip(
+    peer: Option<IpAddr>,
+    trusted: &[IpAddr],
+    x_real_ip: Option<&str>,
+    x_forwarded_for: Option<&str>,
+) -> String {
+    let peer_trusted = peer.is_some_and(|ip| trusted.iter().any(|item| item == &ip));
+    if peer_trusted {
+        if let Some(ip) = last_forwarded_ip(x_forwarded_for) {
+            return ip;
+        }
+        if let Some(ip) = x_real_ip.and_then(parse_ip) {
+            return ip.to_string();
         }
     }
-    if let Some(value) = parts
-        .headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-    {
-        // First hop is the original client when set by a trusted reverse proxy.
-        let ip = value.split(',').next()?.trim();
-        if !ip.is_empty() {
-            return Some(ip.to_string());
+    peer.map(|ip| ip.to_string())
+        .unwrap_or("unknown".into())
+}
+
+fn last_forwarded_ip(header: Option<&str>) -> Option<String> {
+    let header = header?;
+    let mut found = None;
+    for part in header.split(',') {
+        if let Some(ip) = parse_ip(part) {
+            found = Some(ip.to_string());
         }
     }
-    None
+    found
+}
+
+fn parse_ip(raw: &str) -> Option<IpAddr> {
+    let raw = raw.trim().trim_matches(&['"', '[', ']']);
+    raw.parse().ok()
 }
 
 #[cfg(test)]
@@ -171,5 +203,31 @@ mod tests {
             AppError::RateLimited { retry_after_secs } => assert!(retry_after_secs >= 1),
             other => panic!("unexpected error: {other:?}"),
         }
+    }
+
+    #[test]
+    fn ignores_spoofed_forwarded_headers() {
+        let trusted = [IpAddr::from(std::net::Ipv4Addr::LOCALHOST)];
+        let peer = "203.0.113.9".parse().unwrap();
+        let ip = resolve_client_ip(
+            Some(peer),
+            &trusted,
+            Some("1.2.3.4"),
+            Some("8.8.8.8, 9.9.9.9"),
+        );
+        assert_eq!(ip, "203.0.113.9");
+    }
+
+    #[test]
+    fn uses_rightmost_forwarded_ip_from_loopback_proxy() {
+        let trusted = [IpAddr::from(std::net::Ipv4Addr::LOCALHOST)];
+        let peer = IpAddr::from(std::net::Ipv4Addr::LOCALHOST);
+        let ip = resolve_client_ip(
+            Some(peer),
+            &trusted,
+            Some("1.1.1.1"),
+            Some("1.2.3.4, 198.51.100.20"),
+        );
+        assert_eq!(ip, "198.51.100.20");
     }
 }

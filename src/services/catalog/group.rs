@@ -196,6 +196,9 @@ pub fn group_by_series(items: Vec<CatalogVolume>) -> Vec<GroupedSeries> {
 }
 
 fn is_ebook(item: &CatalogVolume) -> bool {
+    if rules().is_rental_title(&item.title) {
+        return true;
+    }
     if let Some(cat) = item.category_name.as_deref() {
         let compact: String = cat.chars().filter(|c| !c.is_whitespace()).collect();
         if compact.to_ascii_lowercase().contains("ebook") || cat.contains("전자책") {
@@ -207,6 +210,21 @@ fn is_ebook(item: &CatalogVolume) -> bool {
         || title.contains("(전자책)")
         || title.contains("[eBook]")
         || title.contains("(eBook)")
+}
+
+/// Same ISBN should keep the purchase edition, and a numbered title over an unnumbered one.
+/// Lower rank is better: non-rental first, then a title that has a volume number.
+pub(crate) fn prefer_same_isbn_title(candidate: &str, incumbent: &str) -> bool {
+    fn rank(title: &str) -> (u8, u8) {
+        let rental = if rules().is_rental_title(title) { 1 } else { 0 };
+        let unnumbered = if extract_volume_parts(title).is_some() {
+            0
+        } else {
+            1
+        };
+        (rental, unnumbered)
+    }
+    rank(candidate) < rank(incumbent)
 }
 
 fn ebook_covered_by_paper(ebook: &CatalogVolume, papers: &[&CatalogVolume]) -> bool {
@@ -1041,6 +1059,51 @@ mod tests {
             groups[0].items[0].stored_item_id.as_deref(),
             Some("isbn:paper")
         );
+    }
+
+    #[test]
+    fn rental_joins_main_series_and_yields_to_paper() {
+        let mut paper = item("비탄의 아리아 39", 1);
+        paper.category_name = Some("국내도서-만화/라이트노벨-라이트노벨".into());
+        let mut rental = item("[대여] 비탄의 아리아 39권", 2);
+        rental.category_name = Some("ebook-라이트노벨".into());
+        let groups = group_by_series(vec![paper, rental]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].title, "비탄의 아리아");
+        assert_eq!(groups[0].items.len(), 1);
+        assert_eq!(groups[0].items[0].title, "비탄의 아리아 39");
+    }
+
+    #[test]
+    fn rental_volume_without_paper_stays_on_main_series() {
+        let mut paper = item("비탄의 아리아 1", 1);
+        paper.category_name = Some("국내도서-만화/라이트노벨-라이트노벨".into());
+        let mut rental = item("[대여] 비탄의 아리아 39권", 2);
+        rental.category_name = Some("ebook-라이트노벨".into());
+        let groups = group_by_series(vec![paper, rental]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].title, "비탄의 아리아");
+        assert_eq!(groups[0].items.len(), 2);
+    }
+
+    #[test]
+    fn same_isbn_prefers_numbered_purchase_title() {
+        assert!(prefer_same_isbn_title(
+            "비탄의 아리아 39권",
+            "[대여] 비탄의 아리아 39권"
+        ));
+        assert!(prefer_same_isbn_title(
+            "빠져든 침대에서 천사의 자는 얼굴을 보고 싶을 뿐 01권",
+            "빠져든 침대에서 천사의 자는 얼굴을 보고 싶을 뿐"
+        ));
+        assert!(!prefer_same_isbn_title(
+            "[대여] 비탄의 아리아 39권",
+            "비탄의 아리아 39권"
+        ));
+        assert!(prefer_same_isbn_title(
+            "집에서 도망치고 싶은 내가 어쩌다가 동경하던 대마법사님을 사버렸더니 02권",
+            "[대여] 집에서 도망치고 싶은 내가 어쩌다가 동경하던 대마법사님을 사버렸더니 02권"
+        ));
     }
 
     #[test]

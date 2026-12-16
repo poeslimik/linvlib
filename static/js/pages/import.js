@@ -243,6 +243,14 @@ export async function renderImport(root) {
   bindLogout();
   wireAdmin();
 
+  function syncPickButtons(selector, attr, picked) {
+    root.querySelectorAll(selector).forEach((btn) => {
+      const on = picked.has(btn.getAttribute(attr));
+      btn.disabled = on;
+      btn.textContent = on ? "선택됨" : "선택";
+    });
+  }
+
   function wireUserRequest() {
     const selected = new Map(); // id -> title
 
@@ -274,6 +282,7 @@ export async function renderImport(root) {
         btn.addEventListener("click", () => {
           selected.delete(btn.dataset.siRemove);
           renderSelected();
+          syncPickButtons("[data-si-add]", "data-si-add", selected);
         });
       });
     }
@@ -502,6 +511,7 @@ export async function renderImport(root) {
         btn.addEventListener("click", () => {
           selected.delete(btn.dataset.aaRemove);
           renderAliasSelected();
+          syncPickButtons("[data-aa-add]", "data-aa-add", selected);
         });
       });
     }
@@ -620,6 +630,7 @@ export async function renderImport(root) {
         btn.addEventListener("click", () => {
           bundleSelected.delete(btn.dataset.abRemove);
           renderBundleSelected();
+          syncPickButtons("[data-ab-add]", "data-ab-add", bundleSelected);
         });
       });
     }

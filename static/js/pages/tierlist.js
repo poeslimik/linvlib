@@ -1,6 +1,6 @@
-import { toPng, toBlob } from "https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/+esm";
+import { toPng, toBlob } from "../vendor/html-to-image.js";
 import { api } from "../api.js";
-import { getUser } from "../auth.js";
+import { getToken, getUser } from "../auth.js";
 import { shell, cover, escapeHtml, toast, bindLogout } from "../ui.js";
 
 const TIER_ORDER = ["S", "A", "B", "C", "D", "F"];
@@ -610,7 +610,10 @@ async function inlineCoverImages(rootEl) {
       }
       try {
         const proxyUrl = `/api/v1/media/proxy?url=${encodeURIComponent(src)}`;
-        const res = await fetch(proxyUrl);
+        const headers = {};
+        const token = getToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const res = await fetch(proxyUrl, { headers });
         if (!res.ok) throw new Error(`proxy ${res.status}`);
         const blob = await res.blob();
         img.src = await blobToDataUrl(blob);

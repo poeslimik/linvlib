@@ -73,6 +73,14 @@ pub async fn list_backups(state: &AppState) -> AppResult<Vec<BackupInfo>> {
         if !is_safe_backup_name(&name) {
             continue;
         }
+        let file_type = entry
+            .file_type()
+            .await
+            .map_err(|e| AppError::Internal(format!("backup metadata: {e}")))?;
+        // Skip symlinks so a planted link cannot be listed as a downloadable backup.
+        if !file_type.is_file() {
+            continue;
+        }
         let meta = entry
             .metadata()
             .await
@@ -144,14 +152,38 @@ pub async fn create_backup(state: &AppState) -> AppResult<BackupInfo> {
 }
 
 pub async fn delete_backup(state: &AppState, name: &str) -> AppResult<()> {
-    let path = backup_path(state, name)?;
-    if !path.exists() {
-        return Err(AppError::NotFound(format!("backup {name}")));
-    }
+    let path = verified_backup_file(state, name).await?;
     fs::remove_file(&path)
         .await
         .map_err(|e| AppError::Internal(format!("delete backup: {e}")))?;
     Ok(())
+}
+
+/// Resolve a backup name to a regular file inside the backup directory.
+pub async fn verified_backup_file(state: &AppState, name: &str) -> AppResult<PathBuf> {
+    let path = backup_path(state, name)?;
+    let meta = match fs::symlink_metadata(&path).await {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::NotFound(format!("backup {name}")));
+        }
+        Err(err) => {
+            return Err(AppError::Internal(format!("backup metadata: {err}")));
+        }
+    };
+    if !meta.file_type().is_file() {
+        return Err(AppError::BadRequest("invalid backup file".into()));
+    }
+    let dir = fs::canonicalize(backup_dir(state))
+        .await
+        .map_err(|err| AppError::Internal(format!("backup dir: {err}")))?;
+    let canon = fs::canonicalize(&path)
+        .await
+        .map_err(|err| AppError::Internal(format!("backup path: {err}")))?;
+    if !canon.starts_with(&dir) {
+        return Err(AppError::BadRequest("invalid backup path".into()));
+    }
+    Ok(canon)
 }
 
 pub async fn prune_old_backups(state: &AppState) -> AppResult<usize> {

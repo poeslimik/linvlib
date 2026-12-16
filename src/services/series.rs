@@ -3,7 +3,7 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     models::{
-        Rating, SaveRatingRequest, SaveReadsRequest,         SeriesDetailResponse, SeriesListItem,
+        Rating, SaveRatingRequest, SaveReadsRequest, SeriesDetailResponse, SeriesListItem,
         SeriesListResponse, SeriesSearchAlias, SearchBundlePeer, VolumeWithRead,
     },
     repositories,
@@ -18,7 +18,7 @@ pub async fn get_series_detail(
 ) -> AppResult<SeriesDetailResponse> {
     let series = repositories::find_series_by_id(&state.pool, series_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("series not found".into()))?;
+        .ok_or(AppError::NotFound("series not found".into()))?;
 
     let volumes = repositories::list_volumes(&state.pool, series_id, order).await?;
     let read_map = repositories::get_read_map(&state.pool, user_id, series_id).await?;
@@ -94,7 +94,7 @@ pub async fn save_reads(
 ) -> AppResult<()> {
     repositories::find_series_by_id(&state.pool, series_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("series not found".into()))?;
+        .ok_or(AppError::NotFound("series not found".into()))?;
 
     let reads: Vec<(Uuid, bool)> = body
         .reads
@@ -105,8 +105,7 @@ pub async fn save_reads(
     repositories::save_reads(&state.pool, user_id, series_id, &reads).await?;
 
     // 읽은 권이 없어지면 평가·티어리스트도 함께 제거
-    let read_count =
-        repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
+    let read_count = repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
     if read_count == 0 {
         repositories::upsert_rating(&state.pool, user_id, series_id, &Rating::None).await?;
     }
@@ -122,15 +121,12 @@ pub async fn save_rating(
 ) -> AppResult<()> {
     repositories::find_series_by_id(&state.pool, series_id)
         .await?
-        .ok_or_else(|| AppError::NotFound("series not found".into()))?;
+        .ok_or(AppError::NotFound("series not found".into()))?;
 
     if body.rating != Rating::None {
-        let read_count =
-            repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
+        let read_count = repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
         if read_count == 0 {
-            return Err(AppError::BadRequest(
-                "한 권 이상 읽은 뒤에 평가할 수 있습니다".into(),
-            ));
+            return Err(AppError::BadRequest("한 권 이상 읽은 뒤에 평가할 수 있습니다".into()));
         }
     }
 

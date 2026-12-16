@@ -72,7 +72,7 @@ export async function renderHome(root) {
           </label>
           <label id="auth-password-label">
             <span>비밀번호</span>
-            <input name="password" type="password" required minlength="8" autocomplete="current-password" />
+            <input name="password" type="password" required minlength="8" maxlength="128" autocomplete="current-password" />
           </label>
           <p class="auth-forgot" id="auth-forgot-wrap">
             <button type="button" class="auth-forgot__btn" id="auth-forgot">비밀번호 찾기</button>

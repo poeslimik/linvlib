@@ -1,10 +1,10 @@
 import { api } from "../api.js";
 import { setAuth } from "../auth.js";
 import { navigate } from "../router.js";
-import { escapeHtml, toast } from "../ui.js";
+import { takeQueryParam, toast } from "../ui.js";
 
 export async function renderVerify(root) {
-  const token = new URLSearchParams(location.search).get("token") || "";
+  const token = takeQueryParam("token");
   root.innerHTML = `
     <main class="landing">
       <div class="landing__stage">
@@ -31,6 +31,6 @@ export async function renderVerify(root) {
     toast("이메일 인증 완료", "ok");
     setTimeout(() => navigate("/series?tour=1", { replace: true }), 800);
   } catch (ex) {
-    msg.textContent = escapeHtml(ex.message);
+    msg.textContent = ex.message || "인증에 실패했습니다.";
   }
 }

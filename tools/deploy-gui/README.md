@@ -37,4 +37,4 @@ python server.py
 - **로컬 `.db` 업로드**: 파일명과 관계없이 서버 `linvlib.db`로 바꿔 교체. 원격 백업 → stop → 업로드 → WAL/SHM 정리 → 재시작
 - **`.env` 편집**: 로컬/서버 `.env`를 메모장처럼 불러와 저장 (서버 저장 시 재시작 옵션). 내용은 로그에 남기지 않음
 
-localhost에만 bind 됩니다. 스테이징 파일은 `tools/deploy-gui/_uploads/`에 잠시 저장됩니다.
+localhost에만 bind 됩니다. `Host`가 루프백이 아니거나 다른 사이트에서 온 API 요청은 거절합니다. 스테이징 파일은 `tools/deploy-gui/_uploads/`에 잠시 저장됩니다.

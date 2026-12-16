@@ -42,13 +42,38 @@ pub struct AppState {
     pub refresh_gate: Arc<RefreshGate>,
 }
 
+fn http_client() -> Client {
+    Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 3 {
+                return attempt.error(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "too many redirects",
+                ));
+            }
+            let Some(prev) = attempt.previous().last() else {
+                return attempt.stop();
+            };
+            let next = attempt.url();
+            // Do not follow a redirect onto another host: custom headers such as
+            // X-Api-Key would otherwise be sent to that host.
+            if prev.host_str() == next.host_str() && next.scheme() == "https" {
+                attempt.follow()
+            } else {
+                attempt.stop()
+            }
+        }))
+        .build()
+        .expect("http client")
+}
+
 impl AppState {
     pub fn new(pool: SqlitePool, config: Config) -> Self {
         let title_rules = TitleRules::load_or_embedded(&config.title_rules_path);
         Self {
             pool,
             config: Arc::new(config),
-            http: Client::new(),
+            http: http_client(),
             title_rules: Arc::new(title_rules),
             auth_rate_limiter: Arc::new(AuthRateLimiter::default()),
             yes24_limiter: Arc::new(Yes24Limiter::default()),

@@ -1,10 +1,10 @@
 import { api } from "../api.js";
 import { setAuth } from "../auth.js";
 import { navigate } from "../router.js";
-import { escapeHtml, toast } from "../ui.js";
+import { escapeHtml, takeQueryParam, toast } from "../ui.js";
 
 export async function renderResetPassword(root) {
-  const token = new URLSearchParams(location.search).get("token") || "";
+  const token = takeQueryParam("token");
 
   root.innerHTML = `
     <main class="landing">
@@ -16,11 +16,11 @@ export async function renderResetPassword(root) {
         <form class="auth-form auth-form--inline" id="reset-form">
           <label>
             <span>새 비밀번호</span>
-            <input name="password" type="password" required minlength="8" autocomplete="new-password" />
+            <input name="password" type="password" required minlength="8" maxlength="128" autocomplete="new-password" />
           </label>
           <label>
             <span>새 비밀번호 확인</span>
-            <input name="password2" type="password" required minlength="8" autocomplete="new-password" />
+            <input name="password2" type="password" required minlength="8" maxlength="128" autocomplete="new-password" />
           </label>
           <p class="auth-error" id="reset-error" hidden></p>
           <div class="auth-actions">
