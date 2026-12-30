@@ -1,7 +1,7 @@
 import { api } from "../api.js";
 import { getUser } from "../auth.js";
 import { navigate } from "../router.js";
-import { shell, cover, escapeHtml, escapeAttr, formatDate, toast, bindLogout } from "../ui.js";
+import { shell, cover, escapeHtml, escapeAttr, formatDate, toast, bindLogout, sortDirectionIcon } from "../ui.js";
 
 const TYPE_LABEL = {
   add: "추가",
@@ -14,8 +14,14 @@ const STATUS_LABEL = {
   approved: "승인",
   rejected: "거절",
 };
+const USER_SORTS = [
+  { id: "created", label: "회원가입 순" },
+  { id: "name", label: "이름 순" },
+  { id: "seen", label: "접속 순" },
+];
 const TABS = [
   { id: "status", label: "상태" },
+  { id: "stats", label: "통계" },
   { id: "requests", label: "요청" },
   { id: "suggestions", label: "추천" },
   { id: "manuals", label: "직접 등록" },
@@ -56,6 +62,10 @@ export async function renderAdmin(root) {
   let users = [];
   let manuals = [];
   let backups = [];
+  let stats = null;
+  let statsRange = 7;
+  let userSort = "created";
+  let userOrder = "asc";
   let manualQuery = "";
   let manualFilter = "all";
 
@@ -90,6 +100,8 @@ export async function renderAdmin(root) {
         backups = await api.adminBackups();
       } else if (tab === "status") {
         status = await api.adminStatus();
+      } else if (tab === "stats") {
+        stats = await api.adminStats();
       }
     } catch (ex) {
       toast(ex.message, "error");
@@ -150,6 +162,185 @@ export async function renderAdmin(root) {
         </dl>
         <p class="muted">${escapeHtml(status.last_refresh_note || "")}</p>
         <p class="muted">자동 갱신은 KST 기준입니다. 매일 23:30 예스24 신간으로 갱신·추천한 뒤 Discord 상태 보고(웹훅 설정 시)를 보내고, 자정에 DB를 백업합니다(최대 ${status.backup_retain_days ?? 14}일 보관). 예스24 호출은 초당 10회·일 소프트 ${status.yes24_quota_soft_limit ?? 19500}회로 제한합니다.</p>
+      </section>`;
+  }
+
+  function maxCount(items) {
+    return Math.max(1, ...items.map((item) => Number(item.count) || 0));
+  }
+
+  function sumCount(items) {
+    return items.reduce((sum, item) => sum + (Number(item.count) || 0), 0);
+  }
+
+  function renderStatCards(cards) {
+    return `<dl class="admin-stat-grid">${cards
+      .map(
+        ([label, value]) => `
+        <div class="admin-stat-card">
+          <dt>${escapeHtml(label)}</dt>
+          <dd>${escapeHtml(String(value))}</dd>
+        </div>`
+      )
+      .join("")}</dl>`;
+  }
+
+  function renderBars(items, { labelKey = "label", nameKey = null } = {}) {
+    if (!items.length) return `<p class="muted">표시할 항목이 없습니다.</p>`;
+    const max = maxCount(items);
+    return `<div class="admin-bar-list">${items
+      .map((item) => {
+        const label = nameKey ? item[nameKey] : item[labelKey] || item.key || item.name;
+        const count = Number(item.count) || 0;
+        const width = Math.round((count / max) * 100);
+        return `<div class="admin-bar-row">
+          <span class="admin-bar-row__label">${escapeHtml(label || "—")}</span>
+          <span class="admin-bar-track" aria-hidden="true"><span class="admin-bar-fill" style="width:${width}%"></span></span>
+          <span class="admin-bar-row__count">${count}</span>
+        </div>`;
+      })
+      .join("")}</div>`;
+  }
+
+  function renderRankList(items, unit) {
+    if (!items.length) return `<p class="muted">아직 기록이 없습니다.</p>`;
+    return `<ol class="admin-rank-list">${items
+      .map(
+        (item, index) => `
+        <li>
+          <span class="admin-rank-list__n">${index + 1}</span>
+          <a href="/series/${escapeAttr(item.id)}" data-link>${escapeHtml(item.title)}</a>
+          <span class="muted">${item.count}${escapeHtml(unit)}</span>
+        </li>`
+      )
+      .join("")}</ol>`;
+  }
+
+  function renderTrendChart(title, items) {
+    const max = maxCount(items);
+    const total = sumCount(items);
+    return `<div class="admin-trend">
+      <div class="admin-trend__head">
+        <strong>${escapeHtml(title)}</strong>
+        <span class="muted">${total}</span>
+      </div>
+      <div class="admin-trend__bars" role="img" aria-label="${escapeAttr(title)} 일별 추이">
+        ${items
+          .map((item) => {
+            const count = Number(item.count) || 0;
+            const height = Math.max(count ? 8 : 2, Math.round((count / max) * 100));
+            return `<span class="admin-trend__bar" style="height:${height}%" title="${escapeAttr(`${item.date} · ${count}`)}"></span>`;
+          })
+          .join("")}
+      </div>
+    </div>`;
+  }
+
+  function renderStats() {
+    if (!stats) return `<p class="muted">통계를 불러오는 중…</p>`;
+    const overview = stats.overview || {};
+    const catalog = stats.catalog || {};
+    const engagement = stats.engagement || {};
+    const operations = stats.operations || {};
+    const trends = statsRange === 30 ? stats.trends_30d : stats.trends_7d;
+    return `
+      <section class="panel" aria-labelledby="admin-stats-overview-title">
+        <div class="admin-section-head">
+          <h2 id="admin-stats-overview-title">개요</h2>
+          <span class="muted">${escapeHtml(stats.generated_at_kst || "")}</span>
+        </div>
+        ${renderStatCards([
+          ["사용자", overview.user_count ?? 0],
+          ["인증", overview.verified_user_count ?? 0],
+          ["미인증", overview.unverified_user_count ?? 0],
+          ["작품", overview.series_count ?? 0],
+          ["권", overview.volume_count ?? 0],
+          ["읽음 기록", overview.read_count ?? 0],
+          ["평가", overview.rating_count ?? 0],
+          ["티어리스트 사용자", overview.tierlist_user_count ?? 0],
+          ["대기 요청", overview.pending_requests ?? 0],
+          ["대기 신간 추천", overview.pending_suggestions ?? 0],
+        ])}
+      </section>
+      <section class="panel" aria-labelledby="admin-stats-catalog-title">
+        <h2 id="admin-stats-catalog-title">카탈로그</h2>
+        ${renderStatCards([
+          ["예스24 작품", catalog.yes24_series_count ?? 0],
+          ["직접 등록", catalog.manual_series_count ?? 0],
+          ["표지 없음", catalog.series_without_cover ?? 0],
+          ["미정발 권", catalog.unreleased_volume_count ?? 0],
+        ])}
+        <div class="admin-stats-split">
+          <div>
+            <h3 class="admin-stats-subhead">연재 현황</h3>
+            ${renderBars(catalog.publish_status || [])}
+          </div>
+          <div>
+            <h3 class="admin-stats-subhead">출판사</h3>
+            ${renderBars(catalog.publishers || [], { nameKey: "name" })}
+          </div>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="admin-stats-engagement-title">
+        <h2 id="admin-stats-engagement-title">읽기·평가</h2>
+        ${renderStatCards([
+          ["읽은 사용자", engagement.users_with_reads ?? 0],
+          ["평가한 사용자", engagement.users_with_ratings ?? 0],
+          ["티어리스트 사용자", engagement.users_with_tierlist ?? 0],
+        ])}
+        <div class="admin-stats-split">
+          <div>
+            <h3 class="admin-stats-subhead">평가 분포</h3>
+            ${renderBars(engagement.rating_distribution || [])}
+          </div>
+          <div>
+            <h3 class="admin-stats-subhead">많이 읽힌 작품</h3>
+            ${renderRankList(engagement.top_read_series || [], "명")}
+            <h3 class="admin-stats-subhead">많이 평가된 작품</h3>
+            ${renderRankList(engagement.top_rated_series || [], "건")}
+          </div>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="admin-stats-ops-title">
+        <h2 id="admin-stats-ops-title">운영</h2>
+        ${renderStatCards([["작품 묶음", operations.search_bundle_count ?? 0]])}
+        <div class="admin-stats-split">
+          <div>
+            <h3 class="admin-stats-subhead">요청 상태</h3>
+            ${renderBars(operations.requests_by_status || [])}
+            <h3 class="admin-stats-subhead">요청 유형</h3>
+            ${renderBars(operations.requests_by_type || [])}
+          </div>
+          <div>
+            <h3 class="admin-stats-subhead">신간 추천</h3>
+            ${renderBars(operations.suggestions_by_status || [])}
+            <h3 class="admin-stats-subhead">검색 별칭</h3>
+            ${renderBars(operations.aliases_by_source || [])}
+          </div>
+        </div>
+        <h3 class="admin-stats-subhead">예스24 호출량 (최근 7일)</h3>
+        ${
+          (operations.yes24_quota_recent || []).length
+            ? renderBars(operations.yes24_quota_recent || [], { labelKey: "date" })
+            : `<p class="muted">아직 호출 기록이 없습니다.</p>`
+        }
+      </section>
+      <section class="panel" aria-labelledby="admin-stats-trends-title">
+        <div class="admin-section-head">
+          <h2 id="admin-stats-trends-title">추이</h2>
+          <div class="filter-tabs" role="tablist" aria-label="통계 기간">
+            <button type="button" class="filter-tabs__item ${statsRange === 7 ? "is-active" : ""}" data-stats-range="7">최근 7일</button>
+            <button type="button" class="filter-tabs__item ${statsRange === 30 ? "is-active" : ""}" data-stats-range="30">최근 30일</button>
+          </div>
+        </div>
+        <p class="muted">${escapeHtml(trends?.start_date || "")} ~ ${escapeHtml(trends?.end_date || "")} · KST. 읽음·평가 추이는 마지막 수정 시각 기준이라 같은 기록을 다시 저장하면 그날 수치에 다시 잡힐 수 있습니다.</p>
+        <div class="admin-trend-grid">
+          ${renderTrendChart("신규 가입", trends?.signups || [])}
+          ${renderTrendChart("추가된 작품", trends?.series_added || [])}
+          ${renderTrendChart("읽음 갱신", trends?.reads_updated || [])}
+          ${renderTrendChart("평가 갱신", trends?.ratings_updated || [])}
+          ${renderTrendChart("카탈로그 요청", trends?.requests_created || [])}
+        </div>
       </section>`;
   }
 
@@ -340,20 +531,62 @@ export async function renderAdmin(root) {
       </section>`;
   }
 
+  function sortedUsers() {
+    const list = [...users];
+    const dir = userOrder === "desc" ? -1 : 1;
+    list.sort((a, b) => {
+      if (userSort === "name") {
+        return dir * String(a.email || "").localeCompare(String(b.email || ""), "ko", { sensitivity: "base" });
+      }
+      if (userSort === "seen") {
+        const av = a.last_seen_at || "";
+        const bv = b.last_seen_at || "";
+        if (!av && !bv) return 0;
+        if (!av) return 1;
+        if (!bv) return -1;
+        return dir * av.localeCompare(bv);
+      }
+      return dir * String(a.created_at || "").localeCompare(String(b.created_at || ""));
+    });
+    return list;
+  }
+
   function renderUsers() {
+    const list = sortedUsers();
     return `
       <section class="panel" aria-labelledby="admin-users-title">
-        <h2 id="admin-users-title">사용자</h2>
+        <div class="admin-section-head">
+          <h2 id="admin-users-title">사용자</h2>
+        </div>
+        <div class="sort-row admin-user-sort">
+          <div class="sort-tabs" role="tablist" aria-label="사용자 정렬 기준">
+            ${USER_SORTS.map(
+              (s) =>
+                `<button type="button" class="sort-tabs__item ${userSort === s.id ? "is-active" : ""}" data-user-sort="${s.id}">${s.label}</button>`
+            ).join("")}
+          </div>
+          <button
+            type="button"
+            class="sort-dir"
+            id="user-sort-dir"
+            aria-label="${userOrder === "asc" ? "오름차순" : "내림차순"}"
+            title="${userOrder === "asc" ? "오름차순 (클릭하여 내림차순)" : "내림차순 (클릭하여 오름차순)"}"
+            data-order="${userOrder}"
+          >${sortDirectionIcon(userOrder)}</button>
+        </div>
         <ul class="request-list">
           ${
-            users.length
-              ? users
+            list.length
+              ? list
                   .map(
                     (u) => `
-            <li class="request-item">
-              ${escapeHtml(u.email)}
-              ${u.is_admin ? " · 관리자" : ""}
-              ${u.email_verified ? "" : " · 미인증"}
+            <li class="request-item admin-user-item">
+              <div>
+                ${escapeHtml(u.email)}
+                ${u.is_admin ? " · 관리자" : ""}
+                ${u.email_verified ? "" : " · 미인증"}
+              </div>
+              <p class="muted">가입 ${formatDate(u.created_at)} · 최근 접속 ${formatDate(u.last_seen_at)}</p>
             </li>`
                   )
                   .join("")
@@ -396,6 +629,8 @@ export async function renderAdmin(root) {
 
   function panelHtml() {
     switch (tab) {
+      case "stats":
+        return renderStats();
       case "requests":
         return renderRequests();
       case "suggestions":
@@ -468,6 +703,28 @@ export async function renderAdmin(root) {
         manualFilter = btn.dataset.manualFilter;
         paint({ focusManualSearch: true });
       });
+    });
+
+    root.querySelectorAll("[data-stats-range]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        statsRange = Number(btn.dataset.statsRange) === 30 ? 30 : 7;
+        paint();
+      });
+    });
+
+    root.querySelectorAll("[data-user-sort]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const next = btn.dataset.userSort;
+        if (!USER_SORTS.some((s) => s.id === next)) return;
+        userSort = next;
+        userOrder = next === "seen" ? "desc" : "asc";
+        paint();
+      });
+    });
+
+    root.querySelector("#user-sort-dir")?.addEventListener("click", () => {
+      userOrder = userOrder === "asc" ? "desc" : "asc";
+      paint();
     });
 
     root.querySelector("#admin-refresh")?.addEventListener("click", async () => {

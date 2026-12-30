@@ -62,6 +62,8 @@ pub async fn get_series_detail(
         .map(|(id, title)| SearchBundlePeer { id, title })
         .collect();
 
+    let stats = repositories::stats::load_series_community_stats(&state.pool, series_id).await?;
+
     Ok(SeriesDetailResponse {
         id: series.id,
         title: series.title,
@@ -83,6 +85,7 @@ pub async fn get_series_detail(
         progress_percent,
         search_aliases,
         search_bundle_peers,
+        stats,
     })
 }
 

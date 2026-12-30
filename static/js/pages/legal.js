@@ -91,6 +91,7 @@ export async function renderPrivacy(root) {
         <li><strong>이메일, 비밀번호(해시)</strong> — 회원가입, 로그인, 본인 확인, 인증 메일 발송</li>
         <li><strong>읽음·평가·티어리스트·카탈로그 요청</strong> — 서비스 핵심 기능 제공</li>
         <li><strong>서비스 이용 기록(서버 로그)</strong> — 보안·장애 대응 (IP 등 포함될 수 있음)</li>
+        <li><strong>최근 접속 시각</strong> — 관리자 화면에서 계정 이용 현황을 확인하기 위해 저장</li>
       </ul>
     </section>
     <section>

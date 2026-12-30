@@ -107,6 +107,8 @@ pub struct UserRow {
     pub created_at: String,
     pub is_admin: i64,
     pub email_verified: i64,
+    #[sqlx(default)]
+    pub last_seen_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -118,6 +120,7 @@ pub struct User {
     pub created_at: DateTime<Utc>,
     pub is_admin: bool,
     pub email_verified: bool,
+    pub last_seen_at: Option<DateTime<Utc>>,
 }
 
 impl UserRow {
@@ -129,6 +132,12 @@ impl UserRow {
             created_at: parse_datetime(&self.created_at)?,
             is_admin: self.is_admin != 0,
             email_verified: self.email_verified != 0,
+            last_seen_at: self
+                .last_seen_at
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .map(parse_datetime)
+                .transpose()?,
         })
     }
 }
@@ -193,15 +202,9 @@ impl SeriesRow {
                 .transpose()?,
             created_at: parse_datetime(&self.created_at)?,
             publish_status,
-            cover_url: self
-                .cover_url
-                .filter(|s| !s.trim().is_empty()),
-            source_label: self
-                .source_label
-                .filter(|s| !s.trim().is_empty()),
-            source_url: self
-                .source_url
-                .filter(|s| !s.trim().is_empty()),
+            cover_url: self.cover_url.filter(|s| !s.trim().is_empty()),
+            source_label: self.source_label.filter(|s| !s.trim().is_empty()),
+            source_url: self.source_url.filter(|s| !s.trim().is_empty()),
         })
     }
 }
@@ -246,11 +249,7 @@ impl VolumeRow {
             volume_number: self.volume_number,
             title: self.title,
             cover_url: self.cover_url,
-            published_at: self
-                .published_at
-                .as_deref()
-                .map(parse_date)
-                .transpose()?,
+            published_at: self.published_at.as_deref().map(parse_date).transpose()?,
             aladin_item_id: self.aladin_item_id,
             isbn13: self.isbn13,
             is_unreleased: self.is_unreleased != 0,
@@ -374,6 +373,8 @@ pub struct UserResponse {
     pub email: String,
     pub is_admin: bool,
     pub email_verified: bool,
+    pub created_at: DateTime<Utc>,
+    pub last_seen_at: Option<DateTime<Utc>>,
 }
 
 impl From<User> for UserResponse {
@@ -383,6 +384,8 @@ impl From<User> for UserResponse {
             email: user.email,
             is_admin: user.is_admin,
             email_verified: user.email_verified,
+            created_at: user.created_at,
+            last_seen_at: user.last_seen_at,
         }
     }
 }
@@ -430,6 +433,18 @@ pub struct SeriesDetailResponse {
     /// Other works grouped for combined search (e.g. main + spin-off).
     #[serde(default)]
     pub search_bundle_peers: Vec<SearchBundlePeer>,
+    /// Aggregate community stats for this series (no personal identifiers).
+    #[serde(default)]
+    pub stats: SeriesCommunityStats,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SeriesCommunityStats {
+    pub reader_count: i64,
+    pub completed_reader_count: i64,
+    pub last_read_at: Option<String>,
+    pub rating_count: i64,
+    pub rating_distribution: Vec<AdminStatsCountItem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -715,6 +730,99 @@ pub struct AdminStatusResponse {
     pub yes24_quota_hard_limit: i64,
     /// KST calendar date for the quota counters (YYYY-MM-DD).
     pub yes24_quota_date: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AdminStatsCountItem {
+    pub key: String,
+    pub label: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsNamedCount {
+    pub name: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsSeriesRank {
+    pub id: Uuid,
+    pub title: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsDayCount {
+    pub date: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsOverview {
+    pub user_count: i64,
+    pub verified_user_count: i64,
+    pub unverified_user_count: i64,
+    pub series_count: i64,
+    pub volume_count: i64,
+    pub read_count: i64,
+    pub rating_count: i64,
+    pub tierlist_user_count: i64,
+    pub pending_requests: i64,
+    pub pending_suggestions: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsCatalog {
+    pub yes24_series_count: i64,
+    pub manual_series_count: i64,
+    pub publish_status: Vec<AdminStatsCountItem>,
+    pub publishers: Vec<AdminStatsNamedCount>,
+    pub series_without_cover: i64,
+    pub unreleased_volume_count: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsEngagement {
+    pub users_with_reads: i64,
+    pub users_with_ratings: i64,
+    pub users_with_tierlist: i64,
+    pub top_read_series: Vec<AdminStatsSeriesRank>,
+    pub top_rated_series: Vec<AdminStatsSeriesRank>,
+    pub rating_distribution: Vec<AdminStatsCountItem>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsOperations {
+    pub requests_by_status: Vec<AdminStatsCountItem>,
+    pub requests_by_type: Vec<AdminStatsCountItem>,
+    pub suggestions_by_status: Vec<AdminStatsCountItem>,
+    pub aliases_by_source: Vec<AdminStatsCountItem>,
+    pub search_bundle_count: i64,
+    pub yes24_quota_recent: Vec<AdminStatsDayCount>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsTrends {
+    pub days: i64,
+    pub start_date: String,
+    pub end_date: String,
+    pub signups: Vec<AdminStatsDayCount>,
+    pub series_added: Vec<AdminStatsDayCount>,
+    pub reads_updated: Vec<AdminStatsDayCount>,
+    pub ratings_updated: Vec<AdminStatsDayCount>,
+    pub requests_created: Vec<AdminStatsDayCount>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AdminStatsResponse {
+    pub generated_at_kst: String,
+    pub overview: AdminStatsOverview,
+    pub catalog: AdminStatsCatalog,
+    pub engagement: AdminStatsEngagement,
+    pub operations: AdminStatsOperations,
+    pub trends_7d: AdminStatsTrends,
+    pub trends_30d: AdminStatsTrends,
 }
 
 #[derive(Debug, Serialize)]

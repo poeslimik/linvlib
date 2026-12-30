@@ -19,6 +19,39 @@ function currentPublishStatus(series) {
   return series.publish_status || "ongoing";
 }
 
+function renderSeriesStats(stats) {
+  const data = stats || {};
+  const dist = Array.isArray(data.rating_distribution) ? data.rating_distribution : [];
+  const max = Math.max(1, ...dist.map((item) => Number(item.count) || 0));
+  return `
+    <section class="series-community-stats" aria-labelledby="series-stats-title">
+      <h2 id="series-stats-title">작품 통계</h2>
+      <dl class="detail-facts">
+        <div><dt>읽은 사람</dt><dd>${data.reader_count ?? 0}명</dd></div>
+        <div><dt>완독</dt><dd>${data.completed_reader_count ?? 0}명</dd></div>
+        <div><dt>최근 읽힘</dt><dd>${formatDate(data.last_read_at)}</dd></div>
+        <div><dt>평가</dt><dd>${data.rating_count ?? 0}건</dd></div>
+      </dl>
+      <div class="admin-bar-list" aria-label="평가 분포">
+        ${
+          dist.length
+            ? dist
+                .map((item) => {
+                  const count = Number(item.count) || 0;
+                  const width = Math.round((count / max) * 100);
+                  return `<div class="admin-bar-row">
+                    <span class="admin-bar-row__label">${escapeHtml(item.label || item.key || "")}</span>
+                    <span class="admin-bar-track" aria-hidden="true"><span class="admin-bar-fill" style="width:${width}%"></span></span>
+                    <span class="admin-bar-row__count">${count}</span>
+                  </div>`;
+                })
+                .join("")
+            : `<p class="muted">아직 평가가 없습니다.</p>`
+        }
+      </div>
+    </section>`;
+}
+
 function formatVolumeTitle(title = "") {
   return title.replace(/사족\s+편/g, "사족편");
 }
@@ -399,6 +432,7 @@ export async function renderSeriesDetail(root, { id }) {
               <div><dt>최신 출간</dt><dd>${formatDate(series.latest_published_at)}</dd></div>
               <div><dt>진행률</dt><dd>${readCount} / ${series.total_volumes}권 (${pct}%)</dd></div>
             </dl>
+            ${renderSeriesStats(series.stats)}
             <div class="detail-actions">
               <label class="rating-field">
                 <span>평가</span>
@@ -1009,7 +1043,7 @@ export async function renderSeriesDetail(root, { id }) {
     const pct = series.total_volumes
       ? Math.round((readCount / series.total_volumes) * 100)
       : 0;
-    const dd = root.querySelector(".detail-facts div:last-child dd");
+    const dd = root.querySelector(".detail-hero .detail-facts div:last-child dd");
     if (dd) dd.textContent = `${readCount} / ${series.total_volumes}권 (${pct}%)`;
   }
 

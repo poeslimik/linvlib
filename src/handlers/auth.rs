@@ -64,6 +64,9 @@ pub async fn login(
         return Err(AppError::EmailNotVerified);
     }
     users::clear_reset_token(&state.pool, user.id).await?;
+    if let Err(err) = users::touch_last_seen(&state.pool, user.id, true).await {
+        tracing::warn!(error = %err, user_id = %user.id, "failed to update last_seen_at on login");
+    }
 
     let access_token = auth::create_token(
         user.id,

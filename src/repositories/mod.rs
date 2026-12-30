@@ -11,6 +11,8 @@ use crate::{
     search_text::auto_keys_for_title,
 };
 
+pub mod stats;
+
 /// Series row columns for `SeriesRow` queries.
 const SERIES_COLS: &str = "id, title, author, publisher, aladin_series_id, \
      first_published_at, latest_published_at, created_at, cover_url, \
@@ -28,7 +30,7 @@ const VOLUME_COLS: &str =
     "id, series_id, volume_number, title, cover_url, published_at, aladin_item_id, isbn13, is_unreleased, label";
 
 /// Display cover: series.cover_url first, else latest volume that has a cover.
-const SERIES_DISPLAY_COVER_SQL: &str = r#"
+pub(crate) const SERIES_DISPLAY_COVER_SQL: &str = r#"
 COALESCE(
     NULLIF(TRIM(s.cover_url), ''),
     (
@@ -92,7 +94,7 @@ pub async fn create_user(
 pub async fn find_by_email(pool: &SqlitePool, email: &str) -> AppResult<Option<User>> {
     let row = sqlx::query_as::<_, UserRow>(
         r#"
-        SELECT id, email, password_hash, created_at, is_admin, email_verified
+        SELECT id, email, password_hash, created_at, is_admin, email_verified, last_seen_at
         FROM users
         WHERE email = ? COLLATE NOCASE
         "#,
@@ -107,7 +109,7 @@ pub async fn find_by_email(pool: &SqlitePool, email: &str) -> AppResult<Option<U
 pub async fn find_by_id(pool: &SqlitePool, id: Uuid) -> AppResult<Option<User>> {
     let row = sqlx::query_as::<_, UserRow>(
         r#"
-        SELECT id, email, password_hash, created_at, is_admin, email_verified
+        SELECT id, email, password_hash, created_at, is_admin, email_verified, last_seen_at
         FROM users
         WHERE id = ?
         "#,
@@ -192,7 +194,7 @@ pub async fn refresh_unverified_registration(
 pub async fn verify_email_by_token(pool: &SqlitePool, token: &str) -> AppResult<Option<User>> {
     let row = sqlx::query_as::<_, UserRow>(
         r#"
-        SELECT id, email, password_hash, created_at, is_admin, email_verified
+        SELECT id, email, password_hash, created_at, is_admin, email_verified, last_seen_at
         FROM users
         WHERE verify_token = ?
           AND verify_token_expires_at IS NOT NULL
@@ -252,7 +254,7 @@ pub async fn reset_password_by_token(
 ) -> AppResult<Option<User>> {
     let row = sqlx::query_as::<_, UserRow>(
         r#"
-        SELECT id, email, password_hash, created_at, is_admin, email_verified
+        SELECT id, email, password_hash, created_at, is_admin, email_verified, last_seen_at
         FROM users
         WHERE reset_token = ?
           AND reset_token_expires_at IS NOT NULL
@@ -286,7 +288,7 @@ pub async fn reset_password_by_token(
 pub async fn list_users(pool: &SqlitePool) -> AppResult<Vec<User>> {
     let rows = sqlx::query_as::<_, UserRow>(
         r#"
-        SELECT id, email, password_hash, created_at, is_admin, email_verified
+        SELECT id, email, password_hash, created_at, is_admin, email_verified, last_seen_at
         FROM users
         ORDER BY created_at ASC
         "#,
@@ -294,6 +296,31 @@ pub async fn list_users(pool: &SqlitePool) -> AppResult<Vec<User>> {
     .fetch_all(pool)
     .await?;
     rows.into_iter().map(|r| r.into_user()).collect()
+}
+
+pub async fn touch_last_seen(pool: &SqlitePool, user_id: Uuid, force: bool) -> AppResult<()> {
+    let sql = if force {
+        r#"
+        UPDATE users
+        SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+        WHERE id = ?
+        "#
+    } else {
+        r#"
+        UPDATE users
+        SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+        WHERE id = ?
+          AND (
+            last_seen_at IS NULL
+            OR last_seen_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-5 minutes')
+          )
+        "#
+    };
+    sqlx::query(sql)
+        .bind(user_id.to_string())
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 pub async fn count_admins(pool: &SqlitePool) -> AppResult<i64> {
@@ -2339,7 +2366,7 @@ pub async fn has_tierlist_entries(pool: &SqlitePool, user_id: Uuid) -> AppResult
 pub mod users {
     pub use super::{
         clear_reset_token, count_admins, create_user, delete_expired_unverified_users, delete_user,
-        ensure_admin_by_email, find_by_email, find_by_id, list_users,
+        ensure_admin_by_email, find_by_email, find_by_id, list_users, touch_last_seen,
         refresh_unverified_registration, reset_password_by_token, set_reset_token, set_verify_token,
         verify_email_by_token,
     };

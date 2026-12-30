@@ -1,8 +1,8 @@
 use axum::{
-    Router,
     extract::DefaultBodyLimit,
-    http::{HeaderName, HeaderValue, header},
+    http::{header, HeaderName, HeaderValue},
     routing::{delete, get, post, put},
+    Router,
 };
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -21,9 +21,15 @@ pub fn create_router(state: AppState) -> Router {
             "/auth/resend-verification",
             post(handlers::auth::resend_verification),
         )
-        .route("/auth/forgot-password", post(handlers::auth::forgot_password))
+        .route(
+            "/auth/forgot-password",
+            post(handlers::auth::forgot_password),
+        )
         .route("/auth/reset-password", post(handlers::auth::reset_password))
-        .route("/auth/me", get(handlers::auth::me).delete(handlers::auth::delete_account))
+        .route(
+            "/auth/me",
+            get(handlers::auth::me).delete(handlers::auth::delete_account),
+        )
         .route(
             "/series",
             get(handlers::series::list_series).post(handlers::series::create_manual_series),
@@ -68,6 +74,7 @@ pub fn create_router(state: AppState) -> Router {
             put(handlers::catalog::review_request),
         )
         .route("/admin/status", get(handlers::admin::status))
+        .route("/admin/stats", get(handlers::admin::stats))
         .route("/admin/users", get(handlers::admin::list_users))
         .route(
             "/admin/manual-series",
@@ -94,7 +101,10 @@ pub fn create_router(state: AppState) -> Router {
             "/admin/search-bundles",
             post(handlers::admin::create_search_bundle),
         )
-        .route("/admin/backups", get(handlers::admin::list_backups).post(handlers::admin::create_backup))
+        .route(
+            "/admin/backups",
+            get(handlers::admin::list_backups).post(handlers::admin::create_backup),
+        )
         .route(
             "/admin/backups/{name}",
             delete(handlers::admin::delete_backup),
@@ -111,8 +121,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/tour/demo", get(handlers::tour::get_demo))
         .route("/media/proxy", get(handlers::media::proxy_image));
 
-    let static_files = ServeDir::new("static")
-        .not_found_service(ServeFile::new("static/index.html"));
+    let static_files =
+        ServeDir::new("static").not_found_service(ServeFile::new("static/index.html"));
 
     Router::new()
         .route("/health", get(handlers::health::health))

@@ -151,6 +151,9 @@ pub async fn verify_email(state: &AppState, token: &str) -> AppResult<(User, Str
         users::ensure_admin_by_email(&state.pool, &user.email).await?;
         user.is_admin = true;
     }
+    if let Err(err) = users::touch_last_seen(&state.pool, user.id, true).await {
+        tracing::warn!(error = %err, user_id = %user.id, "failed to update last_seen_at on verify");
+    }
     let access_token = crate::auth::create_token(
         user.id,
         &state.config.jwt_secret,
@@ -218,6 +221,9 @@ pub async fn reset_password(
     let user = users::reset_password_by_token(&state.pool, token, &password_hash)
         .await?
         .ok_or_else(|| AppError::BadRequest("유효하지 않거나 만료된 재설정 링크입니다".into()))?;
+    if let Err(err) = users::touch_last_seen(&state.pool, user.id, true).await {
+        tracing::warn!(error = %err, user_id = %user.id, "failed to update last_seen_at on reset");
+    }
     let access_token = crate::auth::create_token(
         user.id,
         &state.config.jwt_secret,

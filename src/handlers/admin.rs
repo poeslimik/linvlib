@@ -11,7 +11,10 @@ use tokio_util::io::ReaderStream;
 use crate::{
     auth::AdminUser,
     error::{AppError, AppResult},
-    models::{AdminStatusResponse, BatchSearchAliasRequest, BatchSearchBundleRequest, UserResponse},
+    models::{
+        AdminStatsResponse, AdminStatusResponse, BatchSearchAliasRequest, BatchSearchBundleRequest,
+        UserResponse,
+    },
     repositories,
     services::{backup, catalog, new_releases, quota, search_keys, yes24_limit},
     state::AppState,
@@ -24,7 +27,8 @@ pub async fn status(
     let pending = repositories::list_catalog_requests_admin(&state.pool, Some("pending"))
         .await?
         .len() as i64;
-    let pending_suggestions = repositories::count_pending_new_release_suggestions(&state.pool).await?;
+    let pending_suggestions =
+        repositories::count_pending_new_release_suggestions(&state.pool).await?;
     let users = repositories::list_users(&state.pool).await?;
     let manual_series_count = repositories::count_manual_series(&state.pool).await?;
     let backups = backup::list_backups(&state).await.unwrap_or_default();
@@ -51,6 +55,14 @@ pub async fn status(
         yes24_quota_hard_limit: yes24_q.hard_limit,
         yes24_quota_date: yes24_q.usage_date,
     }))
+}
+
+pub async fn stats(
+    State(state): State<AppState>,
+    AdminUser(_admin): AdminUser,
+) -> AppResult<Json<AdminStatsResponse>> {
+    let stats = repositories::stats::load_admin_stats(&state.pool).await?;
+    Ok(Json(stats))
 }
 
 pub async fn list_manual_series(
@@ -201,8 +213,7 @@ pub async fn batch_search_aliases(
     AdminUser(_admin): AdminUser,
     Json(body): Json<BatchSearchAliasRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let count =
-        search_keys::add_admin_aliases_batch(&state, &body.alias, &body.series_ids).await?;
+    let count = search_keys::add_admin_aliases_batch(&state, &body.alias, &body.series_ids).await?;
     Ok(Json(serde_json::json!({
         "ok": true,
         "alias": body.alias.trim(),

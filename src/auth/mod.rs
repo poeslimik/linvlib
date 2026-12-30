@@ -116,6 +116,10 @@ where
             return Err(AppError::EmailNotVerified);
         }
 
+        if let Err(err) = user_repo::touch_last_seen(&state.pool, user.id, false).await {
+            tracing::warn!(error = %err, user_id = %user.id, "failed to update last_seen_at");
+        }
+
         Ok(AuthUser(user))
     }
 }

@@ -190,6 +190,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   adminStatus: () => request("/admin/status"),
+  adminStats: () => request("/admin/stats"),
   adminUsers: () => request("/admin/users"),
   adminManualSeries: () => request("/admin/manual-series"),
   adminRefresh: () => request("/admin/refresh", { method: "POST" }),
