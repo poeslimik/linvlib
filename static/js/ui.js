@@ -1,8 +1,73 @@
-export function cover(url, alt = "", className = "cover") {
-  if (url) {
-    return `<img class="${escapeAttr(className)}" src="${escapeAttr(url)}" alt="" title="${escapeAttr(alt)}" loading="lazy" onerror="(()=>{const d=document.createElement('div');d.className=this.className+' cover--empty';d.setAttribute('aria-hidden','true');this.replaceWith(d);})()" />`;
+export function safeHttpUrl(url) {
+  const raw = String(url ?? "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+    if (parsed.username || parsed.password) return "";
+    if (isBlockedDisplayHost(parsed.hostname)) return "";
+    return parsed.href;
+  } catch {
+    return "";
   }
-  return `<div class="${className} cover--empty" aria-hidden="true"></div>`;
+}
+
+function isBlockedDisplayHost(hostname) {
+  const host = String(hostname || "").replace(/\.+$/, "").toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".localdomain")
+  ) {
+    return true;
+  }
+  const v4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      a >= 224 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    ) {
+      return true;
+    }
+  }
+  if (host.includes(":")) {
+    if (host === "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe80:")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function cover(url, alt = "", className = "cover") {
+  const src = safeHttpUrl(url);
+  const cls = escapeAttr(className);
+  if (src) {
+    return `<img class="${cls}" src="${escapeAttr(src)}" alt="" title="${escapeAttr(alt)}" loading="lazy" />`;
+  }
+  return `<div class="${cls} cover--empty" aria-hidden="true"></div>`;
+}
+
+/** Read a query parameter and remove it from the address bar. */
+export function takeQueryParam(name) {
+  const params = new URLSearchParams(location.search);
+  const value = params.get(name) || "";
+  if (params.has(name)) {
+    params.delete(name);
+    const query = params.toString();
+    history.replaceState(null, "", `${location.pathname}${query ? `?${query}` : ""}${location.hash}`);
+  }
+  return value;
 }
 
 export function escapeHtml(s) {
@@ -59,8 +124,8 @@ export function publishStatusBadge(status) {
   return ` <span class="badge-publish badge-publish--${kind}">${escapeHtml(label)}</span>`;
 }
 
-export function aladinSearchUrl(title) {
-  return `https://www.aladin.co.kr/search/wsearchresult.aspx?SearchTarget=Book&SearchWord=${encodeURIComponent(title || "")}`;
+export function catalogSearchUrl(title) {
+  return `https://www.yes24.com/Product/Search?domain=ALL&query=${encodeURIComponent(title || "")}`;
 }
 
 export function shell({ email, active, isAdmin = false }, content) {
@@ -88,7 +153,7 @@ export function shell({ email, active, isAdmin = false }, content) {
       </header>
       ${content}
       <footer class="site-footer">
-        <p>도서 정보는 <a href="https://www.aladin.co.kr/" target="_blank" rel="noopener noreferrer">알라딘 인터넷서점</a> Open API를 통해 제공됩니다.</p>
+        <p>도서 정보는 <a href="https://developers.yes24.com/" target="_blank" rel="noopener noreferrer">예스24 Open API</a>를 통해 제공됩니다.</p>
         <p class="site-footer__links">
           <a href="/terms" data-link>이용약관</a>
           <a href="/privacy" data-link>개인정보처리방침</a>

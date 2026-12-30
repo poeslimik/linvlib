@@ -3,7 +3,7 @@ use uuid::Uuid;
 use crate::{
     error::{AppError, AppResult},
     models::{
-        Rating, SaveRatingRequest, SaveReadsRequest,         SeriesDetailResponse, SeriesListItem,
+        Rating, SaveRatingRequest, SaveReadsRequest, SeriesDetailResponse, SeriesListItem,
         SeriesListResponse, SeriesSearchAlias, SearchBundlePeer, VolumeWithRead,
     },
     repositories,
@@ -32,7 +32,7 @@ pub async fn get_series_detail(
             title: v.title.clone(),
             cover_url: v.cover_url.clone(),
             published_at: v.published_at,
-            is_read: read_map.get(&v.id).copied().unwrap_or(false),
+            is_read: read_map.get(&v.id) == Some(&true),
             is_unreleased: v.is_unreleased,
             label: v.label.clone(),
         })
@@ -105,8 +105,7 @@ pub async fn save_reads(
     repositories::save_reads(&state.pool, user_id, series_id, &reads).await?;
 
     // 읽은 권이 없어지면 평가·티어리스트도 함께 제거
-    let read_count =
-        repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
+    let read_count = repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
     if read_count == 0 {
         repositories::upsert_rating(&state.pool, user_id, series_id, &Rating::None).await?;
     }
@@ -125,12 +124,9 @@ pub async fn save_rating(
         .ok_or_else(|| AppError::NotFound("series not found".into()))?;
 
     if body.rating != Rating::None {
-        let read_count =
-            repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
+        let read_count = repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
         if read_count == 0 {
-            return Err(AppError::BadRequest(
-                "한 권 이상 읽은 뒤에 평가할 수 있습니다".into(),
-            ));
+            return Err(AppError::BadRequest("한 권 이상 읽은 뒤에 평가할 수 있습니다".into()));
         }
     }
 
@@ -143,11 +139,9 @@ pub async fn save_rating(
             if !already_exists {
                 let position = entries
                     .iter()
-                    .filter(|(t, _, _, _, _)| t == tier)
-                    .map(|(_, _, _, _, pos)| *pos)
+                    .filter_map(|(t, _, _, _, pos)| (t == tier).then_some(*pos))
                     .max()
-                    .map(|p| p + 1)
-                    .unwrap_or(0);
+                    .map_or(0, |p| p + 1);
                 repositories::insert_tierlist_entries(
                     &state.pool,
                     user_id,

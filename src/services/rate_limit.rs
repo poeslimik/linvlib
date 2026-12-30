@@ -32,6 +32,9 @@ const FORGOT_WINDOW: Duration = Duration::from_secs(60 * 60);
 const RESET_LIMIT: usize = 20;
 const RESET_WINDOW: Duration = Duration::from_secs(15 * 60);
 
+const MEDIA_LIMIT: usize = 240;
+const MEDIA_WINDOW: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Debug, Default)]
 pub struct AuthRateLimiter {
     inner: Mutex<HashMap<String, VecDeque<Instant>>>,
@@ -92,6 +95,10 @@ impl AuthRateLimiter {
 
     pub fn check_reset(&self, ip: &str) -> AppResult<()> {
         self.check(&format!("reset:ip:{ip}"), RESET_LIMIT, RESET_WINDOW)
+    }
+
+    pub fn check_media(&self, user_id: &str) -> AppResult<()> {
+        self.check(&format!("media:{user_id}"), MEDIA_LIMIT, MEDIA_WINDOW)
     }
 
     fn check(&self, key: &str, limit: usize, window: Duration) -> AppResult<()> {

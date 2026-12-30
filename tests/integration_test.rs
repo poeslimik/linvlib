@@ -14,13 +14,11 @@ fn test_config(database_url: String) -> Config {
         database_url,
         jwt_secret: "test-secret-key-for-integration-tests".to_string(),
         jwt_expiry_hours: 24,
-        aladin_ttb_key: "test-ttb-key".to_string(),
+        yes24_api_key: "test-yes24-key".to_string(),
         bind_addr: "127.0.0.1:0".to_string(),
         title_rules_path: "config/title_rules.toml".to_string(),
         admin_email: "admin@example.com".to_string(),
         app_base_url: "http://localhost:3000".to_string(),
-        aladin_daily_quota: 5000,
-        aladin_soft_quota: 4800,
         backup_dir: "backups-test".to_string(),
         backup_retain_days: 14,
         discord_status_webhook_url: None,
@@ -35,10 +33,10 @@ fn test_config(database_url: String) -> Config {
 }
 
 async fn setup_app() -> axum::Router {
-    setup_app_with(test_config("sqlite::memory:".into())).await
+    setup_app_with(test_config("sqlite::memory:".into())).await.0
 }
 
-async fn setup_app_with(config: Config) -> axum::Router {
+async fn setup_app_with(config: Config) -> (axum::Router, sqlx::SqlitePool) {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -59,8 +57,8 @@ async fn setup_app_with(config: Config) -> axum::Router {
         .await
         .expect("run migrations");
 
-    let state = AppState::new(pool, config);
-    routes::create_router(state)
+    let state = AppState::new(pool.clone(), config);
+    (routes::create_router(state), pool)
 }
 
 async fn post_json(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
@@ -374,7 +372,7 @@ async fn auth_tokens_stay_out_of_json_unless_loopback_dev_mode() {
             !config.exposes_auth_tokens(),
             "dev={email_dev_mode} bind={bind_addr}"
         );
-        let app = setup_app_with(config).await;
+        let (app, pool) = setup_app_with(config).await;
         let label = format!("dev={email_dev_mode} bind={bind_addr}");
 
         let (status, register_json) = post_json(
@@ -408,7 +406,15 @@ async fn auth_tokens_stay_out_of_json_unless_loopback_dev_mode() {
         .await;
         assert_eq!(status, StatusCode::CREATED, "{label}");
         assert!(admin_json.get("verification_token").is_none(), "{label}");
-        assert!(admin_json["access_token"].is_string(), "{label}");
+        assert!(admin_json.get("access_token").is_none(), "{label}");
+        let admin_verify: String = sqlx::query_scalar(
+            "SELECT verify_token FROM users WHERE email = 'admin@example.com'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("admin verify token");
+        let (status, _) = post_json(&app, "/api/v1/auth/verify", json!({ "token": admin_verify })).await;
+        assert_eq!(status, StatusCode::OK, "{label}");
 
         let (status, resend_json) = post_json(
             &app,
@@ -726,4 +732,119 @@ async fn series_progress_rating_and_tierlist_flow() {
         .find(|t| t["tier"] == "A")
         .expect("A tier");
     assert_eq!(a_tier["entries"][0]["series_id"], series_id.to_string());
+}
+
+#[tokio::test]
+async fn security_headers_hide_cross_origin_reads() {
+    let app = setup_app().await;
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .header("origin", "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = response.headers();
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["x-frame-options"], "DENY");
+    assert!(headers.get("content-security-policy").is_some());
+    assert!(headers.get("access-control-allow-origin").is_none());
+}
+
+#[tokio::test]
+async fn image_proxy_requires_auth_and_blocks_loopback() {
+    let app = setup_app().await;
+    let anon = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/media/proxy?url=http://127.0.0.1/")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+
+    let token = register_and_verify(&app, "proxy@example.com", "password123").await;
+    let blocked = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/media/proxy?url=http%3A%2F%2F127.0.0.1%2F")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn admin_email_requires_verification_before_admin() {
+    let app = setup_app().await;
+    let register = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "email": "admin@example.com",
+                        "password": "password123",
+                        "accept_terms": true,
+                        "accept_privacy": true
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(register.status(), StatusCode::CREATED);
+    let register_json = read_json(register).await;
+    assert!(register_json["access_token"].is_null());
+    let verify_token = register_json["verification_token"]
+        .as_str()
+        .expect("verification token")
+        .to_string();
+
+    let verify = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/verify")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "token": verify_token }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(verify.status(), StatusCode::OK);
+    let token = read_json(verify).await["access_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let me = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/auth/me")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(me.status(), StatusCode::OK);
+    let me_json = read_json(me).await;
+    assert_eq!(me_json["email_verified"], true);
+    assert_eq!(me_json["is_admin"], true);
 }

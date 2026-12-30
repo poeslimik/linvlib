@@ -25,6 +25,9 @@ pub enum AppError {
     EmailNotVerified,
     #[error("quota exceeded: {0}")]
     QuotaExceeded(String),
+    /// Upstream response that is safe to show (no local paths or secrets).
+    #[error("upstream: {0}")]
+    Upstream(String),
     #[error("rate limited")]
     RateLimited { retry_after_secs: u64 },
     #[error(transparent)]
@@ -56,6 +59,7 @@ impl IntoResponse for AppError {
                 "이메일 인증이 필요합니다".to_string(),
             ),
             AppError::QuotaExceeded(msg) => (StatusCode::TOO_MANY_REQUESTS, msg.clone()),
+            AppError::Upstream(msg) => (StatusCode::BAD_GATEWAY, msg.clone()),
             AppError::RateLimited { .. } => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "요청이 너무 많습니다. 잠시 후 다시 시도해 주세요".to_string(),
@@ -79,7 +83,13 @@ impl IntoResponse for AppError {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "password error".to_string(),
             ),
-            AppError::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg.clone()),
+            AppError::Internal(msg) => {
+                tracing::error!(error = %msg, "internal error");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal error".to_string(),
+                )
+            }
         };
 
         let body = match &self {

@@ -112,18 +112,15 @@ pub struct Config {
     pub database_url: String,
     pub jwt_secret: String,
     pub jwt_expiry_hours: i64,
-    pub aladin_ttb_key: String,
+    /// Yes24 Open API key (`X-Api-Key`).
+    pub yes24_api_key: String,
     pub bind_addr: String,
     /// Soft-coded title/series rules (default: `config/title_rules.toml`).
     pub title_rules_path: String,
-    /// Bootstrap admin email (always admin + auto-verified on register).
+    /// Bootstrap admin email. Promoted only after the address is verified.
     pub admin_email: String,
     /// Public base URL for verification links (e.g. https://linvlib.example.com).
     pub app_base_url: String,
-    /// Daily Aladin API query budget (hard cap ~5000).
-    pub aladin_daily_quota: i64,
-    /// Soft stop threshold; leave headroom under the hard cap.
-    pub aladin_soft_quota: i64,
     /// Directory for SQLite snapshots (relative to process CWD unless absolute).
     pub backup_dir: String,
     /// How many days of backup files to keep.
@@ -156,14 +153,18 @@ impl Config {
         Ok(Self {
             database_url: env::var("DATABASE_URL")
                 .unwrap_or_else(|_| "sqlite:linvlib.db".to_string()),
-            jwt_secret: env::var("JWT_SECRET")
-                .map_err(|_| AppError::Internal("JWT_SECRET is not set".into()))?,
+            jwt_secret: require_jwt_secret(
+                env::var("JWT_SECRET")
+                    .map_err(|_| AppError::Internal("JWT_SECRET is not set".into()))?,
+            )?,
             jwt_expiry_hours: env::var("JWT_EXPIRY_HOURS")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(168),
-            aladin_ttb_key: env::var("ALADIN_TTB_KEY")
-                .map_err(|_| AppError::Internal("ALADIN_TTB_KEY is not set".into()))?,
+            yes24_api_key: env::var("YES24_API_KEY")
+                .map_err(|_| AppError::Internal("YES24_API_KEY is not set".into()))?
+                .trim()
+                .to_string(),
             bind_addr: env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string()),
             title_rules_path: env::var("TITLE_RULES_PATH")
                 .unwrap_or_else(|_| "config/title_rules.toml".to_string()),
@@ -175,23 +176,17 @@ impl Config {
                 .unwrap_or_else(|_| "http://localhost:3000".to_string())
                 .trim_end_matches('/')
                 .to_string(),
-            aladin_daily_quota: env::var("ALADIN_DAILY_QUOTA")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(5000),
-            aladin_soft_quota: env::var("ALADIN_SOFT_QUOTA")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(4800),
             backup_dir: env::var("BACKUP_DIR").unwrap_or_else(|_| "backups".to_string()),
             backup_retain_days: env::var("BACKUP_RETAIN_DAYS")
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(14),
-            discord_status_webhook_url: env::var("DISCORD_STATUS_WEBHOOK_URL")
-                .ok()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
+            discord_status_webhook_url: parse_discord_webhook(
+                env::var("DISCORD_STATUS_WEBHOOK_URL")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+            )?,
             email_dev_mode,
             smtp_host,
             smtp_port: env::var("SMTP_PORT")
@@ -268,6 +263,44 @@ fn bind_host(addr: &str) -> &str {
     }
 }
 
+fn require_jwt_secret(raw: String) -> Result<String, AppError> {
+    let secret = raw.trim().to_string();
+    if secret.len() < 32 {
+        return Err(AppError::Internal(
+            "JWT_SECRET must be at least 32 bytes".into(),
+        ));
+    }
+    let lower = secret.to_ascii_lowercase();
+    if lower.contains("change-me") || lower.contains("changeme") || lower == "secret" {
+        return Err(AppError::Internal(
+            "JWT_SECRET is a placeholder; set a long random string".into(),
+        ));
+    }
+    Ok(secret)
+}
+
+fn parse_discord_webhook(raw: Option<String>) -> Result<Option<String>, AppError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let url = reqwest::Url::parse(&raw).map_err(|_| {
+        AppError::Internal(
+            "DISCORD_STATUS_WEBHOOK_URL must be an https://discord.com/api/webhooks/… URL".into(),
+        )
+    })?;
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
+    let host_ok = matches!(
+        host.as_str(),
+        "discord.com" | "discordapp.com" | "canary.discord.com" | "ptb.discord.com"
+    );
+    if url.scheme() != "https" || !host_ok || !url.path().starts_with("/api/webhooks/") {
+        return Err(AppError::Internal(
+            "DISCORD_STATUS_WEBHOOK_URL must be an https://discord.com/api/webhooks/… URL".into(),
+        ));
+    }
+    Ok(Some(raw))
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::IpAddr;
@@ -290,13 +323,11 @@ mod tests {
             database_url: "sqlite::memory:".into(),
             jwt_secret: "test".into(),
             jwt_expiry_hours: 1,
-            aladin_ttb_key: "test".into(),
+            yes24_api_key: "test".into(),
             bind_addr: bind_addr.into(),
             title_rules_path: "config/title_rules.toml".into(),
             admin_email: String::new(),
             app_base_url: "http://localhost:3000".into(),
-            aladin_daily_quota: 1,
-            aladin_soft_quota: 1,
             backup_dir: "backups".into(),
             backup_retain_days: 1,
             discord_status_webhook_url: None,
@@ -353,5 +384,12 @@ mod tests {
         assert!(parse_trusted_proxies("10.0.0.0/99").is_err());
         assert!(parse_trusted_proxies("nope").is_err());
         assert!(parse_trusted_proxies("10.0.0.1, nope").is_err());
+    }
+
+    #[test]
+    fn rejects_short_and_placeholder_secrets() {
+        assert!(require_jwt_secret("short".into()).is_err());
+        assert!(require_jwt_secret("change-me-to-a-long-random-string".into()).is_err());
+        assert!(require_jwt_secret("0123456789abcdef0123456789abcdef".into()).is_ok());
     }
 }

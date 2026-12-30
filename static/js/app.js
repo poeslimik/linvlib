@@ -34,3 +34,16 @@ route("/mypage", renderMypage, { auth: true });
 route("/admin", renderAdmin, { auth: true });
 
 startRouter();
+
+document.addEventListener(
+  "error",
+  (event) => {
+    const target = event.target;
+    if (!(target instanceof HTMLImageElement) || !target.classList.contains("cover")) return;
+    const placeholder = document.createElement("div");
+    placeholder.className = `${target.className} cover--empty`;
+    placeholder.setAttribute("aria-hidden", "true");
+    target.replaceWith(placeholder);
+  },
+  true
+);

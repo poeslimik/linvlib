@@ -334,13 +334,34 @@ pub async fn delete_expired_unverified_users(pool: &SqlitePool) -> AppResult<u64
 }
 
 pub async fn ensure_admin_by_email(pool: &SqlitePool, email: &str) -> AppResult<()> {
+    let email = email.trim();
+    if email.is_empty() {
+        return Ok(());
+    }
+    // Never mark an address verified here. Ownership is proven by the email link.
     sqlx::query(
         r#"
-        UPDATE users SET is_admin = 1, email_verified = 1
+        UPDATE users SET is_admin = 1
         WHERE lower(email) = lower(?)
+          AND email_verified = 1
         "#,
     )
-    .bind(email.trim())
+    .bind(email)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn clear_reset_token(pool: &SqlitePool, user_id: Uuid) -> AppResult<()> {
+    sqlx::query(
+        r#"
+        UPDATE users SET
+            reset_token = NULL,
+            reset_token_expires_at = NULL
+        WHERE id = ?
+        "#,
+    )
+    .bind(user_id.to_string())
     .execute(pool)
     .await?;
     Ok(())
@@ -519,7 +540,8 @@ pub async fn add_series_aladin_alias(
     Ok(())
 }
 
-/// Move Aladin identities from a merged-away series onto the surviving series.
+/// Copy external series keys from a merged-away series onto the survivor.
+/// Keys live in `aladin_series_id` and `series_aladin_aliases` (historical names).
 pub async fn absorb_series_aladin_identities(
     pool: &SqlitePool,
     source_id: Uuid,
@@ -2316,7 +2338,7 @@ pub async fn has_tierlist_entries(pool: &SqlitePool, user_id: Uuid) -> AppResult
 
 pub mod users {
     pub use super::{
-        count_admins, create_user, delete_expired_unverified_users, delete_user,
+        clear_reset_token, count_admins, create_user, delete_expired_unverified_users, delete_user,
         ensure_admin_by_email, find_by_email, find_by_id, list_users,
         refresh_unverified_registration, reset_password_by_token, set_reset_token, set_verify_token,
         verify_email_by_token,
@@ -2573,6 +2595,84 @@ pub async fn upsert_new_release_suggestion(
     Ok(result.rows_affected() == 1)
 }
 
+#[derive(Debug, Clone)]
+pub struct SuggestionIdentity {
+    pub id: Uuid,
+    pub suggestion_key: String,
+    pub title: String,
+    pub status: String,
+    pub last_seen_at: String,
+}
+
+pub async fn list_suggestion_identities(pool: &SqlitePool) -> AppResult<Vec<SuggestionIdentity>> {
+    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        r#"
+        SELECT id, suggestion_key, title, status, last_seen_at
+        FROM new_release_suggestions
+        "#,
+    )
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for (id, suggestion_key, title, status, last_seen_at) in rows {
+        out.push(SuggestionIdentity {
+            id: parse_uuid(&id)?,
+            suggestion_key,
+            title,
+            status,
+            last_seen_at,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn find_suggestion_id_by_key(
+    pool: &SqlitePool,
+    suggestion_key: &str,
+) -> AppResult<Option<Uuid>> {
+    let row: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM new_release_suggestions WHERE suggestion_key = ?",
+    )
+    .bind(suggestion_key)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|(id,)| parse_uuid(&id)).transpose()
+}
+
+pub async fn delete_new_release_suggestion(pool: &SqlitePool, id: Uuid) -> AppResult<()> {
+    sqlx::query("DELETE FROM new_release_suggestions WHERE id = ?")
+        .bind(id.to_string())
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn update_suggestion_identity(
+    pool: &SqlitePool,
+    id: Uuid,
+    suggestion_key: &str,
+    title: &str,
+    aladin_series_id: Option<&str>,
+) -> AppResult<()> {
+    sqlx::query(
+        r#"
+        UPDATE new_release_suggestions SET
+            suggestion_key = ?,
+            title = ?,
+            aladin_series_id = COALESCE(?, aladin_series_id),
+            updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+        WHERE id = ?
+        "#,
+    )
+    .bind(suggestion_key)
+    .bind(title)
+    .bind(aladin_series_id)
+    .bind(id.to_string())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn set_new_release_suggestion_status(
     pool: &SqlitePool,
     id: Uuid,
@@ -2638,23 +2738,23 @@ pub async fn pending_suggestion_item_ids_for_title(
     Ok(rows.into_iter().map(|(id,)| id).collect())
 }
 
-pub async fn get_aladin_quota_used(pool: &SqlitePool, usage_date: &str) -> AppResult<i64> {
+pub async fn get_yes24_quota_used(pool: &SqlitePool, usage_date: &str) -> AppResult<i64> {
     let row: Option<(i64,)> =
-        sqlx::query_as("SELECT query_count FROM aladin_api_usage WHERE usage_date = ?")
+        sqlx::query_as("SELECT query_count FROM yes24_api_usage WHERE usage_date = ?")
             .bind(usage_date)
             .fetch_optional(pool)
             .await?;
     Ok(row.map(|(c,)| c).unwrap_or(0))
 }
 
-pub async fn list_recent_aladin_quota(
+pub async fn list_recent_yes24_quota(
     pool: &SqlitePool,
     limit: i64,
 ) -> AppResult<Vec<(String, i64)>> {
     let rows = sqlx::query_as::<_, (String, i64)>(
         r#"
         SELECT usage_date, query_count
-        FROM aladin_api_usage
+        FROM yes24_api_usage
         ORDER BY usage_date DESC
         LIMIT ?
         "#,
@@ -2666,7 +2766,7 @@ pub async fn list_recent_aladin_quota(
 }
 
 /// Atomically reserve `n` queries for today. Returns Ok(true) if reserved, Ok(false) if over soft limit.
-pub async fn try_consume_aladin_quota(
+pub async fn try_consume_yes24_quota(
     pool: &SqlitePool,
     usage_date: &str,
     n: i64,
@@ -2678,7 +2778,7 @@ pub async fn try_consume_aladin_quota(
     let mut tx = pool.begin().await?;
     sqlx::query(
         r#"
-        INSERT INTO aladin_api_usage (usage_date, query_count)
+        INSERT INTO yes24_api_usage (usage_date, query_count)
         VALUES (?, 0)
         ON CONFLICT(usage_date) DO NOTHING
         "#,
@@ -2688,7 +2788,7 @@ pub async fn try_consume_aladin_quota(
     .await?;
 
     let used: (i64,) =
-        sqlx::query_as("SELECT query_count FROM aladin_api_usage WHERE usage_date = ?")
+        sqlx::query_as("SELECT query_count FROM yes24_api_usage WHERE usage_date = ?")
             .bind(usage_date)
             .fetch_one(&mut *tx)
             .await?;
@@ -2699,7 +2799,7 @@ pub async fn try_consume_aladin_quota(
     }
 
     sqlx::query(
-        "UPDATE aladin_api_usage SET query_count = query_count + ? WHERE usage_date = ?",
+        "UPDATE yes24_api_usage SET query_count = query_count + ? WHERE usage_date = ?",
     )
     .bind(n)
     .bind(usage_date)

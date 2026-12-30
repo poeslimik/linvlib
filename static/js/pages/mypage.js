@@ -92,7 +92,7 @@ export async function renderMypage(root) {
         <form id="delete-form" class="manual-form" style="max-width:28rem">
           <label class="manual-field">
             <span>비밀번호 확인</span>
-            <input type="password" id="delete-password" required minlength="8" autocomplete="current-password" />
+            <input type="password" id="delete-password" required minlength="8" maxlength="128" autocomplete="current-password" />
           </label>
           <button type="submit" class="btn btn--danger" id="delete-submit">탈퇴하기</button>
         </form>

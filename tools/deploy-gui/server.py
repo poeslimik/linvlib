@@ -47,8 +47,53 @@ def load_config() -> dict:
     return cfg
 
 
-# Filled in by main() so importing this module does not require config.json.
-CFG: dict = {}
+CFG = load_config()
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def sh_quote(value: str) -> str:
+    """Quote a string for a remote POSIX shell."""
+    return "'" + value.replace("'", "'\"'\"'") + "'"
+
+
+def shell_remote_path(path: str) -> str:
+    """Quote a remote path. A leading ~ is expanded by the remote shell."""
+    path = path.replace("\\", "/")
+    if path == "~":
+        return '"$HOME"'
+    if path.startswith("~/"):
+        rest = path[2:].lstrip("/")
+        if not rest:
+            return '"$HOME"'
+        return '"$HOME"/' + sh_quote(rest)
+    return sh_quote(path)
+
+
+def request_host(headers) -> str:
+    raw = (headers.get("Host") or "").strip()
+    if raw.startswith("["):
+        end = raw.find("]")
+        return raw[1:end].lower() if end > 1 else ""
+    if raw.count(":") == 1:
+        return raw.split(":", 1)[0].lower()
+    return raw.lower()
+
+
+def origin_allowed(headers) -> bool:
+    fetch_site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if fetch_site in ("cross-site", "same-site"):
+        return False
+    origin = headers.get("Origin")
+    if not origin:
+        return True
+    parsed = urlparse(origin)
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme not in ("http", "https") or host not in LOCAL_HOSTS:
+        return False
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    return port == int(CFG.get("port") or 8765)
 
 
 def log(msg: str) -> None:
@@ -282,6 +327,8 @@ def ssh_base() -> list[str]:
         "ServerAliveInterval=10",
         "-o",
         "ServerAliveCountMax=3",
+        "-o",
+        "GSSAPIAuthentication=no",
         f"{CFG['ssh_user']}@{CFG['ssh_host']}",
     ]
 
@@ -292,6 +339,8 @@ def scp_base() -> list[str]:
         "-i",
         CFG["ssh_key"],
         *ssh_transport_opts(),
+        "-o",
+        "GSSAPIAuthentication=no",
     ]
 
 
@@ -312,9 +361,9 @@ def do_build() -> int:
     wsl_repo = win_to_wsl(repo)
     distro = CFG.get("wsl_distro") or "Ubuntu"
     script = (
-        f'source "$HOME/.cargo/env" 2>/dev/null; '
-        f"cd '{wsl_repo}' && cargo build --release && "
-        f"file target/release/linvlib && ls -lh target/release/linvlib"
+        'source "$HOME/.cargo/env" 2>/dev/null; '
+        f"cd {sh_quote(wsl_repo)} && cargo build --release && "
+        "file target/release/linvlib && ls -lh target/release/linvlib"
     )
     return run(["wsl", "-d", distro, "--", "bash", "-lc", script])
 
@@ -324,8 +373,10 @@ def do_upload(parts: list[str], stop_first: bool) -> int:
     remote_dir = CFG["remote_dir"]
     target = f"{CFG['ssh_user']}@{CFG['ssh_host']}"
 
+    service = sh_quote(CFG["service_name"])
+    remote_root = CFG["remote_dir"].rstrip("/")
     if stop_first and "binary" in parts:
-        if remote(f"sudo systemctl stop {CFG['service_name']}") != 0:
+        if remote(f"sudo systemctl stop {service}") != 0:
             log("warn: stop failed (continuing)")
 
     if "binary" in parts:
@@ -336,7 +387,7 @@ def do_upload(parts: list[str], stop_first: bool) -> int:
         code = run_scp([str(src), f"{target}:{remote_dir}/linvlib"])
         if code != 0:
             return code
-        if remote(f"chmod +x {remote_dir}/linvlib") != 0:
+        if remote(f"chmod +x {shell_remote_path(remote_root + '/linvlib')}") != 0:
             return 1
 
     if "static" in parts:
@@ -350,7 +401,7 @@ def do_upload(parts: list[str], stop_first: bool) -> int:
         if not src.exists():
             log(f"missing: {src}")
             return 1
-        remote(f"mkdir -p {remote_dir}/config")
+        remote(f"mkdir -p {shell_remote_path(remote_root + '/config')}")
         code = run_scp([str(src), f"{target}:{remote_dir}/config/title_rules.toml"])
         if code != 0:
             return code
@@ -359,31 +410,52 @@ def do_upload(parts: list[str], stop_first: bool) -> int:
 
 
 def do_restart() -> int:
-    return remote(f"sudo systemctl restart {CFG['service_name']}")
+    return remote(f"sudo systemctl restart {sh_quote(CFG['service_name'])}")
 
 
 def do_status() -> int:
+    service = sh_quote(CFG["service_name"])
+    remote_root = shell_remote_path(CFG["remote_dir"].rstrip("/"))
     return remote(
-        f"sudo systemctl status {CFG['service_name']} --no-pager -l | head -n 40; "
+        f"sudo systemctl status {service} --no-pager -l | head -n 40; "
         f"echo '---'; date; "
-        f"ls -lh {CFG['remote_dir']}/linvlib {CFG['remote_dir']}/linvlib.db 2>/dev/null; "
-        f"ls -lh {CFG['remote_dir']}/backups 2>/dev/null | tail -n 8"
+        f"ls -lh {remote_root}/linvlib {remote_root}/linvlib.db 2>/dev/null; "
+        f"ls -lh {remote_root}/backups 2>/dev/null | tail -n 8"
     )
 
 
 def do_logs() -> int:
-    return remote(f"sudo journalctl -u {CFG['service_name']} -n 80 --no-pager")
+    return remote(
+        f"sudo journalctl -u {sh_quote(CFG['service_name'])} -n 80 --no-pager"
+    )
 
 
 def do_backup_now() -> int:
     # Prefer admin API later; for now invoke sqlite VACUUM via remote if app running is fine —
     # call a tiny remote script using sqlite3 .backup without stopping.
+    remote_root = shell_remote_path(CFG["remote_dir"].rstrip("/"))
     return remote(
-        f"cd {CFG['remote_dir']} && mkdir -p backups && "
+        f"cd {remote_root} && mkdir -p backups && "
         f"stamp=$(TZ=Asia/Seoul date +%Y%m%d-%H%M%S) && "
         f"sqlite3 linvlib.db \".backup 'backups/linvlib-$stamp.db'\" && "
         f"ls -lh backups/linvlib-$stamp.db"
     )
+
+
+def as_linvlib_db(src: Path) -> tuple[Path, Path | None]:
+    """Return a file named linvlib.db.
+
+    Windows scp keeps the source basename and ignores a different remote
+    filename, so the uploaded file must already be called linvlib.db.
+    The second value is a temp directory to delete afterwards, if one was made.
+    """
+    if src.name == "linvlib.db":
+        return src, None
+    dest_dir = UPLOAD_DIR / f"rename-{time.time_ns()}"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / "linvlib.db"
+    shutil.copyfile(src, dest)
+    return dest, dest_dir
 
 
 def do_upload_db(local_path: str, backup_first: bool, restart: bool) -> int:
@@ -403,37 +475,49 @@ def do_upload_db(local_path: str, backup_first: bool, restart: bool) -> int:
     remote_dir = CFG["remote_dir"]
     target = f"{CFG['ssh_user']}@{CFG['ssh_host']}"
     service = CFG["service_name"]
+    upload_src, temp_dir = as_linvlib_db(src)
+    if temp_dir is not None:
+        log(f"rename {src.name} → linvlib.db")
 
-    if backup_first:
-        log("remote backup before replace…")
-        if do_backup_now() != 0:
-            log("backup failed — aborting db upload")
-            return 1
+    try:
+        if backup_first:
+            log("remote backup before replace…")
+            if do_backup_now() != 0:
+                log("backup failed — aborting db upload")
+                return 1
 
-    log(f"stop {service}")
-    if remote(f"sudo systemctl stop {service}") != 0:
-        log("warn: stop failed (continuing)")
+        log(f"stop {service}")
+        if remote(f"sudo systemctl stop {sh_quote(service)}") != 0:
+            log("warn: stop failed (continuing)")
 
-    # Drop WAL/SHM so the replaced main db is authoritative.
-    remote(f"rm -f {remote_dir}/linvlib.db-wal {remote_dir}/linvlib.db-shm")
+        # Drop WAL/SHM so the replaced main db is authoritative.
+        remote(
+            "rm -f "
+            + shell_remote_path(remote_dir.rstrip("/") + "/linvlib.db-wal")
+            + " "
+            + shell_remote_path(remote_dir.rstrip("/") + "/linvlib.db-shm")
+        )
 
-    log(f"upload {src.name} ({size} bytes) → {remote_dir}/linvlib.db")
-    code = run_scp([str(src), f"{target}:{remote_dir}/linvlib.db"])
-    if code != 0:
-        log("upload failed — attempting restart anyway")
+        log(f"upload {src.name} ({size} bytes) → {remote_dir}/linvlib.db")
+        code = run_scp([str(upload_src), f"{target}:{remote_dir}/linvlib.db"])
+        if code != 0:
+            log("upload failed — attempting restart anyway")
+            if restart:
+                do_restart()
+            return code
+
+        remote(f"ls -lh {shell_remote_path(remote_dir.rstrip('/') + '/linvlib.db')}")
+
         if restart:
-            do_restart()
-        return code
-
-    remote(f"ls -lh {remote_dir}/linvlib.db")
-
-    if restart:
-        log(f"start {service}")
-        if do_restart() != 0:
-            return 1
-    else:
-        log("restart skipped — start the service manually when ready")
-    return 0
+            log(f"start {service}")
+            if do_restart() != 0:
+                return 1
+        else:
+            log("restart skipped — start the service manually when ready")
+        return 0
+    finally:
+        if temp_dir is not None:
+            shutil.rmtree(temp_dir, ignore_errors=True)
 
 
 def remote_capture(cmd: str, timeout: int = 45) -> tuple[int, str, str]:
@@ -492,8 +576,9 @@ def read_env_file(target: str) -> tuple[dict | None, str | None]:
 
     if target == "remote":
         path = remote_env_path()
+        quoted = shell_remote_path(path)
         code, out, err = remote_capture(
-            f"if [ -f {path} ]; then cat {path}; else echo '__LINVLIB_ENV_MISSING__'; fi"
+            f"if [ -f {quoted} ]; then cat {quoted}; else echo '__LINVLIB_ENV_MISSING__'; fi"
         )
         if code != 0:
             return None, (err or out or f"ssh exit {code}").strip() or "ssh failed"
@@ -613,8 +698,13 @@ def run_job(action: str, payload: dict) -> None:
             # Clean staged upload after job (best-effort).
             try:
                 p = Path(local_path)
-                if p.is_file() and UPLOAD_DIR in p.resolve().parents:
-                    p.unlink(missing_ok=True)
+                resolved = p.resolve()
+                if UPLOAD_DIR in resolved.parents:
+                    if p.is_file():
+                        p.unlink(missing_ok=True)
+                    parent = resolved.parent
+                    if parent != UPLOAD_DIR and parent.parent == UPLOAD_DIR:
+                        parent.rmdir()
             except OSError:
                 pass
         elif action == "ssh_test":
@@ -647,13 +737,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
       --danger: #b33b3b;
     }
     * { box-sizing: border-box; }
+    html, body { height: 100%; }
     body {
       margin: 0;
       font-family: "Segoe UI", "Noto Sans KR", sans-serif;
       color: var(--ink);
       background: var(--bg);
+      overflow: hidden;
     }
-    .wrap { max-width: 920px; margin: 0 auto; padding: 1.25rem 1rem 2.5rem; }
+    .wrap {
+      max-width: 920px; height: 100%; margin: 0 auto;
+      padding: 1.25rem 1rem 1rem;
+      display: flex; flex-direction: column; min-height: 0;
+    }
+    .main-scroll { flex: 1; min-height: 0; overflow: auto; padding-right: 0.15rem; }
     h1 { margin: 0 0 0.35rem; font-size: 1.45rem; }
     .lead { margin: 0 0 1rem; color: var(--muted); font-size: 0.95rem; }
     .banner {
@@ -676,10 +773,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
     button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
     button.danger { background: #fff; color: var(--danger); border-color: #e0b0b0; }
     button:disabled { opacity: 0.55; cursor: wait; }
+    .log-panel {
+      flex: 0 0 auto; display: flex; flex-direction: column;
+      height: min(42vh, 420px); min-height: 160px; margin-bottom: 0;
+      overflow: hidden;
+    }
+    .log-panel h2 { flex: 0 0 auto; }
     #log {
-      width: 100%; height: 360px; resize: vertical; font-family: Consolas, monospace;
-      font-size: 0.82rem; background: #15202b; color: #d7e2ec; border-radius: 10px;
+      flex: 1; min-height: 0; width: 100%; margin: 0; overflow: auto;
+      font-family: Consolas, monospace; font-size: 0.82rem; line-height: 1.45;
+      background: #15202b; color: #d7e2ec; border-radius: 10px;
       border: 1px solid #0f1720; padding: 0.75rem; white-space: pre-wrap;
+      overflow-wrap: anywhere;
     }
     .meta { color: var(--muted); font-size: 0.85rem; margin-top: 0.5rem; }
     .tabs { display: flex; gap: 0.35rem; margin-bottom: 0.65rem; }
@@ -698,6 +803,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
   <div class="wrap">
+    <div class="main-scroll">
     <div class="banner">로컬(127.0.0.1) 전용입니다. SSH 키·서버 IP는 <code>config.json</code>에서 읽습니다. 프로덕션 앱과 무관한 PC 도구입니다.</div>
     <h1>linvlib 배포 콘솔</h1>
     <p class="lead">빌드 · 선택 업로드 · 재시작을 버튼으로 실행합니다.</p>
@@ -734,7 +840,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     <section class="panel">
       <h2>데이터베이스 업로드</h2>
-      <p class="meta" style="margin-top:0">로컬 <code>.db</code>로 서버 <code>linvlib.db</code>를 교체합니다. 기본으로 원격 백업 → stop → 업로드 → WAL 정리 → 재시작 순입니다.</p>
+      <p class="meta" style="margin-top:0">로컬 <code>.db</code>를 원래 이름과 관계없이 서버 <code>linvlib.db</code>로 바꿔 교체합니다. 기본으로 원격 백업 → stop → 업로드 → WAL 정리 → 재시작 순입니다.</p>
       <div class="row" style="align-items:center; margin:0.75rem 0;">
         <input type="file" id="db-file" accept=".db,application/x-sqlite3,application/octet-stream" />
       </div>
@@ -766,7 +872,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <p class="env-status" id="env-status"></p>
     </section>
 
-    <section class="panel">
+    </div>
+    <section class="panel log-panel">
       <h2>실행 로그</h2>
       <pre id="log"></pre>
     </section>
@@ -829,7 +936,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         alert(".db 파일만 업로드할 수 있습니다.");
         return;
       }
-      if (!confirm(`${file.name} (${Math.round(file.size/1024)} KB)를 서버 DB로 교체할까요?`)) return;
+      if (!confirm(`${file.name} (${Math.round(file.size/1024)} KB)를 서버 linvlib.db로 바꿔 교체할까요?`)) return;
       const fd = new FormData();
       fd.append("file", file, file.name);
       fd.append("backup_first", document.getElementById("db-backup").checked ? "1" : "0");
@@ -1014,9 +1121,12 @@ def save_multipart_db_upload(headers, body: bytes) -> tuple[Path | None, dict, s
         return None, opts, "not a SQLite database file"
 
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
-    safe = re.sub(r"[^\w.\-]+", "_", filename)
-    dest = UPLOAD_DIR / f"{int(time.time())}_{safe}"
+    # Always stage as linvlib.db. scp on Windows uploads the source basename.
+    dest_dir = UPLOAD_DIR / str(time.time_ns())
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / "linvlib.db"
     dest.write_bytes(file_bytes)
+    opts["source_name"] = filename
     return dest, opts, None
 
 
@@ -1026,11 +1136,36 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args) -> None:  # quieter
         return
 
+    def _guard(self) -> bool:
+        if request_host(self.headers) not in LOCAL_HOSTS:
+            self._json(403, {"error": "forbidden"})
+            return False
+        path = urlparse(self.path).path
+        if path.startswith("/api/") and not origin_allowed(self.headers):
+            self._json(403, {"error": "forbidden"})
+            return False
+        return True
+
+    def _read_body(self, max_len: int) -> bytes | None:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._json(400, {"error": "bad content length"})
+            return None
+        if length < 0 or length > max_len:
+            self._json(413, {"error": "payload too large"})
+            return None
+        return self.rfile.read(length) if length else b""
+
     def _send(self, code: int, body: bytes, content_type: str) -> None:
         self.send_response(code)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'")
         self.end_headers()
         self.wfile.write(body)
 
@@ -1039,6 +1174,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, raw, "application/json; charset=utf-8")
 
     def do_GET(self) -> None:  # noqa: N802
+        if not self._guard():
+            return
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             self._send(200, INDEX_HTML.encode("utf-8"), "text/html; charset=utf-8")
@@ -1085,12 +1222,12 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_PUT(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_ENV_BYTES + 4096:
-            self._json(413, {"error": "payload too large"})
+        if not self._guard():
             return
-        raw = self.rfile.read(length) if length else b""
+        path = urlparse(self.path).path
+        raw = self._read_body(MAX_ENV_BYTES + 4096)
+        if raw is None:
+            return
         if path != "/api/env":
             self._json(404, {"error": "not found"})
             return
@@ -1112,6 +1249,8 @@ class Handler(BaseHTTPRequestHandler):
         self._json(200, {"ok": True, "target": target, "path": path_out})
 
     def do_DELETE(self) -> None:  # noqa: N802
+        if not self._guard():
+            return
         path = urlparse(self.path).path
         if path == "/api/log":
             with LOG_LOCK:
@@ -1121,19 +1260,23 @@ class Handler(BaseHTTPRequestHandler):
         self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        path = urlparse(self.path).path
-        length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_DB_UPLOAD_BYTES + (2 * 1024 * 1024):
-            self._json(413, {"error": "payload too large"})
+        if not self._guard():
             return
-        raw = self.rfile.read(length) if length else b""
+        path = urlparse(self.path).path
+        raw = self._read_body(MAX_DB_UPLOAD_BYTES + (2 * 1024 * 1024))
+        if raw is None:
+            return
 
         if path == "/api/upload-db":
             saved, opts, err = save_multipart_db_upload(self.headers, raw)
             if err or saved is None:
                 self._json(400, {"error": err or "upload failed"})
                 return
-            log(f"staged db upload: {saved} ({saved.stat().st_size} bytes)")
+            source_name = opts.get("source_name") or saved.name
+            log(
+                f"staged db upload: {source_name} → linvlib.db "
+                f"({saved.stat().st_size} bytes)"
+            )
             payload = {
                 "local_path": str(saved),
                 "backup_first": opts.get("backup_first", True),

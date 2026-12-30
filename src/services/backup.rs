@@ -31,19 +31,6 @@ pub fn seoul_now() -> DateTime<FixedOffset> {
     Utc::now().with_timezone(&seoul_tz())
 }
 
-/// Resolve SQLite file path from `DATABASE_URL` (`sqlite:…` / `sqlite://…`).
-#[allow(dead_code)]
-pub fn database_file_path(database_url: &str) -> AppResult<PathBuf> {
-    let raw = database_url
-        .strip_prefix("sqlite:")
-        .ok_or_else(|| AppError::Internal("DATABASE_URL must start with sqlite:".into()))?;
-    let path = raw.trim_start_matches("//");
-    if path.is_empty() {
-        return Err(AppError::Internal("DATABASE_URL has empty path".into()));
-    }
-    Ok(PathBuf::from(path))
-}
-
 pub fn backup_dir(state: &AppState) -> PathBuf {
     PathBuf::from(&state.config.backup_dir)
 }
@@ -67,8 +54,7 @@ pub fn backup_path(state: &AppState, name: &str) -> AppResult<PathBuf> {
 pub async fn ensure_backup_dir(state: &AppState) -> AppResult<()> {
     fs::create_dir_all(backup_dir(state))
         .await
-        .map_err(|e| AppError::Internal(format!("create backup dir: {e}")))?;
-    Ok(())
+        .map_err(|e| AppError::Internal(format!("create backup dir: {e}")))
 }
 
 pub async fn list_backups(state: &AppState) -> AppResult<Vec<BackupInfo>> {
@@ -84,6 +70,14 @@ pub async fn list_backups(state: &AppState) -> AppResult<Vec<BackupInfo>> {
     {
         let name = entry.file_name().to_string_lossy().to_string();
         if !is_safe_backup_name(&name) {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .await
+            .map_err(|e| AppError::Internal(format!("backup metadata: {e}")))?;
+        // Skip symlinks so a planted link cannot be listed as a downloadable backup.
+        if !file_type.is_file() {
             continue;
         }
         let meta = entry
@@ -157,14 +151,37 @@ pub async fn create_backup(state: &AppState) -> AppResult<BackupInfo> {
 }
 
 pub async fn delete_backup(state: &AppState, name: &str) -> AppResult<()> {
-    let path = backup_path(state, name)?;
-    if !path.exists() {
-        return Err(AppError::NotFound(format!("backup {name}")));
-    }
+    let path = verified_backup_file(state, name).await?;
     fs::remove_file(&path)
         .await
-        .map_err(|e| AppError::Internal(format!("delete backup: {e}")))?;
-    Ok(())
+        .map_err(|e| AppError::Internal(format!("delete backup: {e}")))
+}
+
+/// Resolve a backup name to a regular file inside the backup directory.
+pub async fn verified_backup_file(state: &AppState, name: &str) -> AppResult<PathBuf> {
+    let path = backup_path(state, name)?;
+    let meta = match fs::symlink_metadata(&path).await {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(AppError::NotFound(format!("backup {name}")));
+        }
+        Err(err) => {
+            return Err(AppError::Internal(format!("backup metadata: {err}")));
+        }
+    };
+    if !meta.file_type().is_file() {
+        return Err(AppError::BadRequest("invalid backup file".into()));
+    }
+    let dir = fs::canonicalize(backup_dir(state))
+        .await
+        .map_err(|err| AppError::Internal(format!("backup dir: {err}")))?;
+    let canon = fs::canonicalize(&path)
+        .await
+        .map_err(|err| AppError::Internal(format!("backup path: {err}")))?;
+    if !canon.starts_with(&dir) {
+        return Err(AppError::BadRequest("invalid backup path".into()));
+    }
+    Ok(canon)
 }
 
 pub async fn prune_old_backups(state: &AppState) -> AppResult<usize> {
@@ -183,12 +200,9 @@ pub async fn prune_old_backups(state: &AppState) -> AppResult<usize> {
                 let (d, _t) = stamp.split_once('-')?;
                 NaiveDate::parse_from_str(d, "%Y%m%d").ok()
             })
-            .map(|d| d < cutoff.date_naive())
-            .unwrap_or(false);
-        if too_old {
-            if delete_backup(state, &item.name).await.is_ok() {
-                removed += 1;
-            }
+            .map_or_default(|d| d < cutoff.date_naive());
+        if too_old && delete_backup(state, &item.name).await.is_ok() {
+            removed += 1;
         }
     }
     if removed > 0 {
@@ -213,10 +227,7 @@ pub fn spawn_daily_backup(state: AppState) {
         loop {
             sleep(StdDuration::from_secs(60)).await;
             let today = quota::seoul_today_date();
-            let due = match last_run_date {
-                Some(prev) => prev < today,
-                None => true,
-            };
+            let due = last_run_date.map_or(true, |prev| prev < today);
             if !due {
                 continue;
             }

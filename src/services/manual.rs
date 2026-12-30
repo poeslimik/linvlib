@@ -1,5 +1,5 @@
-//! Manual series registration (non-Aladin).
-//! Uses synthetic IDs: `manual:{uuid}` / `manual-vol:{uuid}`.
+//! Operator-entered series (not fetched from Yes24).
+//! Synthetic ids: `manual:{uuid}` / `manual-vol:{uuid}`.
 
 use chrono::{NaiveDate, TimeZone, Utc};
 use uuid::Uuid;
@@ -49,8 +49,9 @@ pub(crate) fn parse_date_pub(value: Option<&str>) -> Option<NaiveDate> {
 
 pub async fn create_manual_series(
     state: &AppState,
-    body: ManualSeriesRequest,
+    mut body: ManualSeriesRequest,
 ) -> AppResult<ImportResponse> {
+    crate::safe_url::sanitize_manual_request(&mut body)?;
     let title = body.title.trim();
     if title.is_empty() {
         return Err(AppError::BadRequest("title is required".into()));
@@ -188,7 +189,7 @@ fn normalize_volumes(
 ) -> AppResult<Vec<(i64, ManualVolumeInput)>> {
     let mut volumes = volumes;
     if volumes.is_empty() {
-        let count = volume_count.unwrap_or(0);
+        let count = volume_count.unwrap_or_default();
         if count <= 0 {
             return Err(AppError::BadRequest(
                 "volumes or volume_count (>=1) is required".into(),
@@ -211,8 +212,8 @@ fn normalize_volumes(
     }
 
     let mut numbered: Vec<(i64, ManualVolumeInput)> = Vec::new();
-    for (idx, vol) in volumes.into_iter().enumerate() {
-        let num = vol.volume_number.unwrap_or((idx + 1) as i64);
+    for (vol, idx) in volumes.into_iter().zip(1..) {
+        let num = vol.volume_number.unwrap_or(idx);
         if num <= 0 {
             return Err(AppError::BadRequest("volume_number must be >= 1".into()));
         }

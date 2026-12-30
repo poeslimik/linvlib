@@ -7,7 +7,7 @@ use axum::{
     http::request::Parts,
 };
 use chrono::{Duration, Utc};
-use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, decode, encode};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -24,7 +24,17 @@ pub struct Claims {
     pub exp: i64,
 }
 
+pub fn validate_new_password(password: &str) -> AppResult<()> {
+    if password.len() < 8 || password.len() > 128 {
+        return Err(AppError::BadRequest(
+            "password must be 8 to 128 characters".into(),
+        ));
+    }
+    Ok(())
+}
+
 pub fn hash_password(password: &str) -> AppResult<String> {
+    validate_new_password(password)?;
     let salt = SaltString::generate(&mut OsRng);
     let hash = Argon2::default()
         .hash_password(password.as_bytes(), &salt)
@@ -34,10 +44,22 @@ pub fn hash_password(password: &str) -> AppResult<String> {
 }
 
 pub fn verify_password(password: &str, password_hash: &str) -> AppResult<bool> {
+    if password.len() > 128 {
+        return Ok(false);
+    }
     let parsed = PasswordHash::new(password_hash).map_err(|_| AppError::PasswordHash)?;
     Ok(Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok())
+}
+
+/// Stable hash used so missing accounts take the same time as a wrong password.
+pub fn dummy_password_hash() -> &'static str {
+    use std::sync::OnceLock;
+    static DUMMY: OnceLock<String> = OnceLock::new();
+    DUMMY.get_or_init(|| {
+        hash_password("linvlib-dummy-password-not-a-user-secret").expect("dummy password hash")
+    })
 }
 
 pub fn create_token(user_id: Uuid, secret: &str, expiry_hours: i64) -> AppResult<String> {
@@ -46,17 +68,20 @@ pub fn create_token(user_id: Uuid, secret: &str, expiry_hours: i64) -> AppResult
         exp: (Utc::now() + Duration::hours(expiry_hours)).timestamp(),
     };
     Ok(encode(
-        &Header::default(),
+        &Header::new(Algorithm::HS256),
         &claims,
         &EncodingKey::from_secret(secret.as_bytes()),
     )?)
 }
 
 pub fn decode_token(token: &str, secret: &str) -> AppResult<Claims> {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_exp = true;
+    validation.validate_aud = false;
     let data = decode::<Claims>(
         token,
         &DecodingKey::from_secret(secret.as_bytes()),
-        &Validation::default(),
+        &validation,
     )?;
     Ok(data.claims)
 }

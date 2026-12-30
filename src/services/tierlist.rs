@@ -30,7 +30,7 @@ pub async fn get_tierlist(state: &AppState, user_id: Uuid) -> AppResult<Tierlist
 
             let mut seed_entries = Vec::new();
             {
-                let mut rng = rand::thread_rng();
+                let mut rng = rand::rng();
                 for tier in TIER_ORDER {
                     if let Some(mut ids) = by_tier.remove(tier) {
                         ids.shuffle(&mut rng);
@@ -166,11 +166,11 @@ async fn build_response(state: &AppState, user_id: Uuid) -> AppResult<TierlistRe
 
     let tiers = TIER_ORDER
         .iter()
-        .map(|tier| {
-            let mut entries = grouped.remove(*tier).unwrap_or_default();
+        .map(|&tier| {
+            let mut entries = grouped.remove(tier).unwrap_or_default();
             entries.sort_by_key(|e| e.position);
             TierlistTier {
-                tier: (*tier).to_string(),
+                tier: tier.to_string(),
                 entries,
             }
         })
@@ -189,16 +189,14 @@ async fn build_response(state: &AppState, user_id: Uuid) -> AppResult<TierlistRe
 
     let mut gate_map: HashMap<String, TierlistGatekeeper> = TIER_ORDER
         .iter()
-        .map(|t| {
-            (
-                (*t).to_string(),
-                TierlistGatekeeper {
-                    tier: (*t).to_string(),
-                    above_series_id: None,
-                    below_series_id: None,
-                },
-            )
-        })
+        .map(|&t| (
+            t.to_string(),
+            TierlistGatekeeper {
+                tier: t.to_string(),
+                above_series_id: None,
+                below_series_id: None,
+            },
+        ))
         .collect();
 
     for (tier, side, series_id) in repositories::list_tierlist_gatekeepers(&state.pool, user_id)
@@ -215,7 +213,7 @@ async fn build_response(state: &AppState, user_id: Uuid) -> AppResult<TierlistRe
 
     let gatekeepers = TIER_ORDER
         .iter()
-        .filter_map(|t| gate_map.remove(*t))
+        .filter_map(|&t| gate_map.remove(t))
         .collect();
 
     Ok(TierlistResponse {

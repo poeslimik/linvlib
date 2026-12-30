@@ -201,7 +201,7 @@ sudo systemctl restart linvlib
 DATABASE_URL=sqlite:linvlib.db
 JWT_SECRET=긴-임의-문자열
 JWT_EXPIRY_HOURS=168
-ALADIN_TTB_KEY=ttb...
+YES24_API_KEY=...
 BIND_ADDR=0.0.0.0:3000
 TRUSTED_PROXIES=
 ADMIN_EMAIL=관리자@example.com
@@ -215,12 +215,14 @@ SMTP_FROM=linvlib <noreply@example.com>
 RUST_LOG=info,linvlib=info
 ```
 
+`YES24_API_KEY`는 필수. 카탈로그·신간은 [CATALOG.md](CATALOG.md).
+
 
 | 변수               | 의미                                               |
 | ---------------- | ------------------------------------------------ |
 | `APP_BASE_URL`   | 인증 메일 링크의 공개 주소. 서버는 `https://linvlib.cloud`     |
 | `EMAIL_DEV_MODE` | `true`이고 프로세스가 루프백에만 바인드된 경우에만 API에 인증 토큰. **운영은** `false`. 공개 바인드에서는 무시 |
-| `ADMIN_EMAIL`    | 이 주소로 가입 시 관리자 + 이메일 인증 생략                       |
+| `ADMIN_EMAIL`    | 이 주소는 **메일 인증이 끝난 뒤에만** 관리자가 됩니다. 인증을 건너뛰지 않습니다 |
 | `BIND_ADDR`      | 앱 리슨 주소. nginx만 붙이면 `127.0.0.1:3000`            |
 | `TRUSTED_PROXIES` | 이 대역에서 온 연결만 전달 IP 헤더를 신뢰. 기본은 비어 있음(소켓 주소로 제한) |
 | `SMTP_*`         | 인증 메일 발송. 운영에서는 설정할 것. 비어 있어도 API JSON에는 토큰을 넣지 않음 |
@@ -257,6 +259,14 @@ systemd 유닛이 없다면:
 cd ~/linvlib
 pkill -f './linvlib' || true
 nohup ./linvlib > linvlib.log 2>&1 &
+```
+
+nginx는 클라이언트 주소를 그대로 넘기지 말고 덮어씁니다. 그렇지 않으면 로그인 제한을 우회할 수 있습니다.
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_set_header X-Forwarded-For $remote_addr;
 ```
 
 nginx (설정 바꾼 뒤에만):
@@ -331,7 +341,7 @@ sudo systemctl stop linvlib   # 바이너리 잠김/권한 이슈 완화
 | `config/title_rules.toml` | 해당 파일            | 재시작                         |
 | `.env`                    | `.env`           | 재시작                         |
 | DB 스키마(마이그레이션)            | 바이너리 (마이그레이션 내장) | 재시작 — DB 파일은 백업 후 유지        |
-| 카탈로그 DB 교체              | Deploy GUI로 `work/linvlib-catalog.db` | 백업 후 업로드. 마이그레이션 `008`–`012` 필요 |
+| DB 파일 교체 | Deploy GUI의 로컬 `.db` 업로드 | 로컬 파일명과 관계없이 원격 백업 후 `linvlib.db`로 교체. 재시작 시 남은 마이그레이션이 적용됨 |
 
 
 `migrations/`·소스·`target/` 전체는 서버에 올릴 필요 없습니다.
@@ -340,15 +350,16 @@ sudo systemctl stop linvlib   # 바이너리 잠김/권한 이슈 완화
 
 
 
-## 8. 알라딘 신간 갱신 · DB 백업 · Discord
+## 8. 신간 갱신 · DB 백업 · Discord
 
 | 항목 | 값 |
 | --- | --- |
-| 신간 갱신 | 매일 **KST 23:30** · 알라딘 **신간 목록(ItemList)** |
+| 신간 갱신 | 매일 **KST 23:30** · 예스24 (LN 카테고리 신상품 + 임프린트 최근 출간) |
 | 갱신 대상 | 신간 목록에 뜨고 **이미 카탈로그에 있는** 작품만 (전량 검색 없음) |
 | 미등록 신간 | 관리 UI **추천** 탭에 적재 → 관리자가 가져오기/숨기기 |
+| 공급자 | 예스24 — [CATALOG.md](CATALOG.md) |
 | DB 백업 | 매일 **KST 자정** 1회 |
-| Discord 상태 | 매일 **KST 08:00** (`DISCORD_STATUS_WEBHOOK_URL`) |
+| Discord 상태 | 스케줄 신간 갱신이 끝난 직후 (`DISCORD_STATUS_WEBHOOK_URL`) |
 | 백업 보관 | **14일** (`BACKUP_RETAIN_DAYS`) |
 | 백업 디렉터리 | `~/linvlib/backups` |
 
