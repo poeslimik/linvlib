@@ -18,7 +18,7 @@ pub async fn get_series_detail(
 ) -> AppResult<SeriesDetailResponse> {
     let series = repositories::find_series_by_id(&state.pool, series_id)
         .await?
-        .ok_or(AppError::NotFound("series not found".into()))?;
+        .ok_or_else(|| AppError::NotFound("series not found".into()))?;
 
     let volumes = repositories::list_volumes(&state.pool, series_id, order).await?;
     let read_map = repositories::get_read_map(&state.pool, user_id, series_id).await?;
@@ -32,7 +32,7 @@ pub async fn get_series_detail(
             title: v.title.clone(),
             cover_url: v.cover_url.clone(),
             published_at: v.published_at,
-            is_read: read_map.get(&v.id).copied().unwrap_or(false),
+            is_read: read_map.get(&v.id) == Some(&true),
             is_unreleased: v.is_unreleased,
             label: v.label.clone(),
         })
@@ -94,7 +94,7 @@ pub async fn save_reads(
 ) -> AppResult<()> {
     repositories::find_series_by_id(&state.pool, series_id)
         .await?
-        .ok_or(AppError::NotFound("series not found".into()))?;
+        .ok_or_else(|| AppError::NotFound("series not found".into()))?;
 
     let reads: Vec<(Uuid, bool)> = body
         .reads
@@ -121,7 +121,7 @@ pub async fn save_rating(
 ) -> AppResult<()> {
     repositories::find_series_by_id(&state.pool, series_id)
         .await?
-        .ok_or(AppError::NotFound("series not found".into()))?;
+        .ok_or_else(|| AppError::NotFound("series not found".into()))?;
 
     if body.rating != Rating::None {
         let read_count = repositories::count_read_volumes(&state.pool, user_id, series_id).await?;
@@ -139,11 +139,9 @@ pub async fn save_rating(
             if !already_exists {
                 let position = entries
                     .iter()
-                    .filter(|(t, _, _, _, _)| t == tier)
-                    .map(|(_, _, _, _, pos)| *pos)
+                    .filter_map(|(t, _, _, _, pos)| (t == tier).then_some(*pos))
                     .max()
-                    .map(|p| p + 1)
-                    .unwrap_or(0);
+                    .map_or(0, |p| p + 1);
                 repositories::insert_tierlist_entries(
                     &state.pool,
                     user_id,

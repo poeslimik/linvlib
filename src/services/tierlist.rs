@@ -30,7 +30,7 @@ pub async fn get_tierlist(state: &AppState, user_id: Uuid) -> AppResult<Tierlist
 
             let mut seed_entries = Vec::new();
             {
-                let mut rng = rand::thread_rng();
+                let mut rng = rand::rng();
                 for tier in TIER_ORDER {
                     if let Some(mut ids) = by_tier.remove(tier) {
                         ids.shuffle(&mut rng);

@@ -189,7 +189,7 @@ fn normalize_volumes(
 ) -> AppResult<Vec<(i64, ManualVolumeInput)>> {
     let mut volumes = volumes;
     if volumes.is_empty() {
-        let count = volume_count.unwrap_or(0);
+        let count = volume_count.unwrap_or_default();
         if count <= 0 {
             return Err(AppError::BadRequest(
                 "volumes or volume_count (>=1) is required".into(),
@@ -212,8 +212,8 @@ fn normalize_volumes(
     }
 
     let mut numbered: Vec<(i64, ManualVolumeInput)> = Vec::new();
-    for (idx, vol) in volumes.into_iter().enumerate() {
-        let num = vol.volume_number.unwrap_or((idx + 1) as i64);
+    for (vol, idx) in volumes.into_iter().zip(1..) {
+        let num = vol.volume_number.unwrap_or(idx);
         if num <= 0 {
             return Err(AppError::BadRequest("volume_number must be >= 1".into()));
         }

@@ -73,10 +73,8 @@ fn parse_synthetic_item_id(item_key: &str, isbn13: &str, title: &str) -> i64 {
         .filter(|c| c.is_ascii_digit())
         .collect::<String>();
     if digits.len() >= 10 {
-        if let Ok(n) = digits.parse::<i64>() {
-            if n > 0 {
-                return n;
-            }
+        if let Ok(n) = digits.parse::<i64>() && n > 0 {
+            return n;
         }
     }
     use std::collections::hash_map::DefaultHasher;

@@ -220,16 +220,16 @@ pub async fn move_volumes(state: &AppState, body: MoveVolumesRequest) -> AppResu
     // Stage target numbers then append
     let target_vols = repositories::list_volumes(&state.pool, body.target_series_id, "asc").await?;
     const STAGE_BASE: i64 = -2_000_000;
-    for (idx, vol) in target_vols.iter().enumerate() {
-        repositories::set_volume_number(&state.pool, vol.id, STAGE_BASE - idx as i64).await?;
+    for (vol, idx) in target_vols.iter().zip(0..) {
+        repositories::set_volume_number(&state.pool, vol.id, STAGE_BASE - idx).await?;
     }
-    for (idx, vol) in target_vols.iter().enumerate() {
-        repositories::set_volume_number(&state.pool, vol.id, (idx + 1) as i64).await?;
+    for (vol, idx) in target_vols.iter().zip(1..) {
+        repositories::set_volume_number(&state.pool, vol.id, idx).await?;
     }
 
     // Stage source volumes being moved
-    for (idx, vol) in volumes.iter().enumerate() {
-        repositories::set_volume_number(&state.pool, vol.id, STAGE_BASE - 100_000 - idx as i64)
+    for (vol, idx) in volumes.iter().zip(100_000..) {
+        repositories::set_volume_number(&state.pool, vol.id, STAGE_BASE - idx)
             .await?;
     }
 
@@ -350,20 +350,16 @@ pub async fn split_volumes(
     if let Some(first_id) = body.volume_ids.first() {
         if let Some(volume) = repositories::find_volume_by_id(&state.pool, *first_id).await? {
             let rules = state.title_rules.as_ref();
-            let mut drop_keys = vec![format!(
-                "title:{}",
-                rules.normalize_series_title(title)
-            )];
+            let mut drop_keys = vec![format!("title:{}", rules.normalize_series_title(title))];
             for volume_id in &body.volume_ids {
                 if let Some(vol) = repositories::find_volume_by_id(&state.pool, *volume_id).await? {
-                    let key = format!("title:{}", rules.normalize_series_title(&vol.title));
-                    if key != "title:" {
-                        drop_keys.push(key);
+                    let key = rules.normalize_series_title(&vol.title);
+                    if !key.is_empty() {
+                        drop_keys.push(format!("title:{key}"));
                     }
                 }
             }
-            repositories::remove_series_aladin_aliases(&state.pool, volume.series_id, &drop_keys)
-                .await?;
+            repositories::remove_series_aladin_aliases(&state.pool, volume.series_id, &drop_keys).await?;
         }
     }
 

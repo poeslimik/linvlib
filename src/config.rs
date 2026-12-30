@@ -288,7 +288,7 @@ fn parse_discord_webhook(raw: Option<String>) -> Result<Option<String>, AppError
             "DISCORD_STATUS_WEBHOOK_URL must be an https://discord.com/api/webhooks/… URL".into(),
         )
     })?;
-    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
     let host_ok = matches!(
         host.as_str(),
         "discord.com" | "discordapp.com" | "canary.discord.com" | "ptb.discord.com"

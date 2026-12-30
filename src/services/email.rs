@@ -4,7 +4,7 @@ use lettre::{
     message::{Mailbox, MultiPart},
     transport::smtp::authentication::Credentials,
 };
-use rand::{Rng, distributions::Alphanumeric};
+use rand::distr::{Alphanumeric, SampleString};
 
 use crate::{
     error::{AppError, AppResult},
@@ -17,11 +17,7 @@ pub const LEGAL_VERSION: &str = "2026-07-25";
 const RESET_TOKEN_HOURS: i64 = 2;
 
 pub fn new_verify_token() -> String {
-    rand::thread_rng()
-        .sample_iter(&Alphanumeric)
-        .take(48)
-        .map(char::from)
-        .collect()
+    Alphanumeric.sample_string(&mut rand::rng(), 48)
 }
 
 pub fn verify_expiry_iso() -> String {
@@ -150,7 +146,7 @@ pub async fn verify_email(state: &AppState, token: &str) -> AppResult<(User, Str
     }
     let mut user = users::verify_email_by_token(&state.pool, token)
         .await?
-        .ok_or(AppError::BadRequest("유효하지 않거나 만료된 인증 링크입니다".into()))?;
+        .ok_or_else(|| AppError::BadRequest("유효하지 않거나 만료된 인증 링크입니다".into()))?;
     if state.config.is_admin_email(&user.email) {
         users::ensure_admin_by_email(&state.pool, &user.email).await?;
         user.is_admin = true;
@@ -221,7 +217,7 @@ pub async fn reset_password(
     let password_hash = crate::auth::hash_password(password)?;
     let user = users::reset_password_by_token(&state.pool, token, &password_hash)
         .await?
-        .ok_or(AppError::BadRequest("유효하지 않거나 만료된 재설정 링크입니다".into()))?;
+        .ok_or_else(|| AppError::BadRequest("유효하지 않거나 만료된 재설정 링크입니다".into()))?;
     let access_token = crate::auth::create_token(
         user.id,
         &state.config.jwt_secret,
@@ -380,7 +376,7 @@ async fn send_auth_email(
         .smtp_from
         .clone()
         .or(state.config.smtp_username.clone())
-        .ok_or({
+        .ok_or_else(|| {
             tracing::error!("SMTP_FROM or SMTP_USERNAME required");
             AppError::BadRequest("메일을 보내지 못했습니다. 잠시 후 다시 시도해 주세요.".into())
         })?;

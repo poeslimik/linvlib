@@ -77,9 +77,9 @@ pub async fn create_request(
     }
 
     if request_type == "add" {
-        let title = body.title.as_deref().map(str::trim).unwrap_or("");
+        let title = body.title.as_deref().map_or_default(str::trim);
         // JSON field `aladin_series_id` is the external series key (`title:…`, etc.).
-        let series_key = body.aladin_series_id.as_deref().map(str::trim).unwrap_or("");
+        let series_key = body.aladin_series_id.as_deref().map_or_default(str::trim);
         if title.is_empty() && series_key.is_empty() {
             return Err(AppError::BadRequest(
                 "title or series key is required for add requests".into(),
@@ -88,7 +88,7 @@ pub async fn create_request(
     }
 
     if request_type == "other" {
-        let note = body.note.as_deref().map(str::trim).unwrap_or("");
+        let note = body.note.as_deref().map_or_default(str::trim);
         if note.is_empty() {
             return Err(AppError::BadRequest(
                 "note is required for other requests".into(),
@@ -101,7 +101,7 @@ pub async fn create_request(
     related_ids.dedup();
 
     if request_type == "search_improve" {
-        let query = body.title.as_deref().map(str::trim).unwrap_or("");
+        let query = body.title.as_deref().map_or_default(str::trim);
         if query.is_empty() {
             return Err(AppError::BadRequest(
                 "title (search query) is required for search_improve".into(),

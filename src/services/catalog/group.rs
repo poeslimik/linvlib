@@ -10,10 +10,7 @@ use regex::Regex;
 use uuid::Uuid;
 
 use crate::{
-    error::AppResult,
-    repositories,
-    services::title_rules::{default_rules, TitleRules},
-    state::AppState,
+    error::AppResult, repositories, services::title_rules::{TitleRules, default_rules}, state::AppState,
 };
 
 fn rules() -> &'static TitleRules {
@@ -217,11 +214,7 @@ fn is_ebook(item: &CatalogVolume) -> bool {
 pub(crate) fn prefer_same_isbn_title(candidate: &str, incumbent: &str) -> bool {
     fn rank(title: &str) -> (u8, u8) {
         let rental = if rules().is_rental_title(title) { 1 } else { 0 };
-        let unnumbered = if extract_volume_parts(title).is_some() {
-            0
-        } else {
-            1
-        };
+        let unnumbered = if extract_volume_parts(title).is_some() { 0 } else { 1 };
         (rental, unnumbered)
     }
     rank(candidate) < rank(incumbent)
@@ -341,11 +334,8 @@ pub(crate) fn select_group<'a>(
     series_key: &str,
     search_query: &str,
 ) -> Option<&'a GroupedSeries> {
-    let normalized_key = if let Some(title) = series_key.strip_prefix("title:") {
-        format!("title:{}", normalize_series_title(title))
-    } else {
-        series_key.to_string()
-    };
+    let normalized_key = series_key.strip_prefix("title:")
+        .map_or_else(|| series_key.to_string(), |title| format!("title:{}", normalize_series_title(title)));
     let query_key = format!("title:{}", normalize_series_title(search_query));
     let query_norm = normalize_series_title(search_query);
 
@@ -389,11 +379,7 @@ pub(crate) fn select_group<'a>(
 fn search_query_for_aladin_key(key: &str) -> Option<String> {
     let title = key.strip_prefix("title:")?;
     let query = normalize_series_title(title);
-    if query.is_empty() {
-        None
-    } else {
-        Some(query)
-    }
+    (!query.is_empty()).then_some(query)
 }
 
 #[allow(dead_code)]
@@ -444,11 +430,7 @@ fn union_groups_for_series(
 
 pub(crate) fn non_empty(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
+    (!trimmed.is_empty()).then_some(trimmed.into())
 }
 
 fn is_bundle_or_set(title: &str) -> bool {
@@ -495,9 +477,9 @@ fn dedupe_volume_items(items: Vec<CatalogVolume>) -> Vec<CatalogVolume> {
                 edition_preference(b)
                     .cmp(&edition_preference(a))
                     // 같은 점수면 더 이른 출간일(원판) 우선
-                    .then_with(|| {
+                    .then_with(||
                         parse_pub_date(&a.pub_date).cmp(&parse_pub_date(&b.pub_date))
-                    })
+                    )
                     .then_with(|| b.title.chars().count().cmp(&a.title.chars().count()))
             });
             // 에디션 중 가장 이른 출간일을 대표 권에 반영
@@ -719,11 +701,8 @@ fn unnumbered_title_key(title: &str) -> String {
 fn prefer_non_ebook_cover(cover: &Option<String>) -> i32 {
     // Leftover Aladin cover filenames: ebook names often start with `e`, paper with `k`.
     // When collapsing duplicates, prefer the paper-looking URL. Yes24 paths (`…/L`) do not.
-    match cover.as_deref().and_then(|u| u.rsplit('/').next()) {
-        Some(name) if name.to_ascii_lowercase().starts_with('e') => 0,
-        Some(_) => 1,
-        None => 0,
-    }
+    cover.as_deref().and_then(|u| u.rsplit('/').next())
+        .is_some_and(|name| !name.to_ascii_lowercase().starts_with('e')) as i32
 }
 
 fn edition_preference_title(title: &str) -> i32 {
@@ -902,14 +881,8 @@ fn apply_earliest_dates(
         let Some(hint) = hints.get(&key).copied() else {
             continue;
         };
-        match parse_pub_date(&item.pub_date) {
-            Some(current) if hint < current => {
-                item.pub_date = hint.format("%Y-%m-%d").to_string();
-            }
-            None => {
-                item.pub_date = hint.format("%Y-%m-%d").to_string();
-            }
-            _ => {}
+        if parse_pub_date(&item.pub_date).is_none_or(|current| hint < current) {
+            item.pub_date = hint.format("%Y-%m-%d").to_string();
         }
     }
 }

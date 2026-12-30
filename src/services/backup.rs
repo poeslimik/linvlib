@@ -54,8 +54,7 @@ pub fn backup_path(state: &AppState, name: &str) -> AppResult<PathBuf> {
 pub async fn ensure_backup_dir(state: &AppState) -> AppResult<()> {
     fs::create_dir_all(backup_dir(state))
         .await
-        .map_err(|e| AppError::Internal(format!("create backup dir: {e}")))?;
-    Ok(())
+        .map_err(|e| AppError::Internal(format!("create backup dir: {e}")))
 }
 
 pub async fn list_backups(state: &AppState) -> AppResult<Vec<BackupInfo>> {
@@ -155,8 +154,7 @@ pub async fn delete_backup(state: &AppState, name: &str) -> AppResult<()> {
     let path = verified_backup_file(state, name).await?;
     fs::remove_file(&path)
         .await
-        .map_err(|e| AppError::Internal(format!("delete backup: {e}")))?;
-    Ok(())
+        .map_err(|e| AppError::Internal(format!("delete backup: {e}")))
 }
 
 /// Resolve a backup name to a regular file inside the backup directory.
@@ -202,12 +200,9 @@ pub async fn prune_old_backups(state: &AppState) -> AppResult<usize> {
                 let (d, _t) = stamp.split_once('-')?;
                 NaiveDate::parse_from_str(d, "%Y%m%d").ok()
             })
-            .map(|d| d < cutoff.date_naive())
-            .unwrap_or(false);
-        if too_old {
-            if delete_backup(state, &item.name).await.is_ok() {
-                removed += 1;
-            }
+            .map_or_default(|d| d < cutoff.date_naive());
+        if too_old && delete_backup(state, &item.name).await.is_ok() {
+            removed += 1;
         }
     }
     if removed > 0 {
@@ -232,10 +227,7 @@ pub fn spawn_daily_backup(state: AppState) {
         loop {
             sleep(StdDuration::from_secs(60)).await;
             let today = quota::seoul_today_date();
-            let due = match last_run_date {
-                Some(prev) => prev < today,
-                None => true,
-            };
+            let due = last_run_date.map_or(true, |prev| prev < today);
             if !due {
                 continue;
             }

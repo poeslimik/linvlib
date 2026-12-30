@@ -199,20 +199,23 @@ async fn persist_group(
         .await?
         .or(repositories::find_series_by_aladin_id(&state.pool, &group.aladin_series_id).await?);
 
-    let series = existing.unwrap_or( {
-        repositories::upsert_series_with_cover(
-            &state.pool,
-            Uuid::new_v4(),
-            &group.title,
-            group.author.as_deref(),
-            group.publisher.as_deref(),
-            &group.aladin_series_id,
-            first_published_at,
-            latest_published_at,
-            None,
-        )
-        .await?
-    });
+    let series = match existing {
+        Some(series) => series,
+        None => {
+            repositories::upsert_series_with_cover(
+                &state.pool,
+                Uuid::new_v4(),
+                &group.title,
+                group.author.as_deref(),
+                group.publisher.as_deref(),
+                &group.aladin_series_id,
+                first_published_at,
+                latest_published_at,
+                None,
+            )
+            .await?
+        }
+    };
 
     let existing_count = repositories::count_volumes(&state.pool, series.id).await?;
     if existing_count == 0 {
