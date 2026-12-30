@@ -7,8 +7,6 @@ use serde_json::{Value, json};
 use std::str::FromStr;
 use tower::ServiceExt;
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-
 use linvlib::{config::Config, routes, state::AppState};
 
 fn test_config(database_url: String) -> Config {
@@ -30,17 +28,15 @@ fn test_config(database_url: String) -> Config {
         smtp_username: None,
         smtp_password: None,
         smtp_from: None,
-        trusted_proxies: vec![
-            IpAddr::V4(Ipv4Addr::LOCALHOST),
-            IpAddr::V6(Ipv6Addr::LOCALHOST),
-        ],
+        trusted_proxies: Vec::new(),
     }
 }
 
 async fn setup_app() -> axum::Router {
-    let database_url = "sqlite::memory:".to_string();
-    let config = test_config(database_url.clone());
+    setup_app_with(test_config("sqlite::memory:".into())).await.0
+}
 
+async fn setup_app_with(config: Config) -> (axum::Router, sqlx::SqlitePool) {
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect_with(
@@ -61,8 +57,44 @@ async fn setup_app() -> axum::Router {
         .await
         .expect("run migrations");
 
-    let state = AppState::new(pool, config);
-    routes::create_router(state)
+    let state = AppState::new(pool.clone(), config);
+    (routes::create_router(state), pool)
+}
+
+async fn post_json(app: &axum::Router, uri: &str, body: Value) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let json = read_json(response).await;
+    (status, json)
+}
+
+async fn forgot_password(app: &axum::Router, email: &str) -> (StatusCode, Value) {
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/forgot-password")
+                .header("content-type", "application/json")
+                .body(Body::from(json!({ "email": email }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let json = read_json(response).await;
+    (status, json)
 }
 
 async fn read_json(response: axum::response::Response) -> Value {
@@ -210,25 +242,61 @@ async fn forgot_and_reset_password_flow() {
     let forgot_json = read_json(forgot).await;
     let reset_token = forgot_json["reset_token"]
         .as_str()
-        .expect("EMAIL_DEV_MODE should return reset_token");
+        .expect("loopback EMAIL_DEV_MODE should return reset_token")
+        .to_string();
 
-    let unknown = app
+    let pending = app
         .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/v1/auth/forgot-password")
+                .uri("/api/v1/auth/register")
                 .header("content-type", "application/json")
                 .body(Body::from(
-                    json!({ "email": "nobody@example.com" }).to_string(),
+                    json!({
+                        "email": "pending-reset@example.com",
+                        "password": "password123",
+                        "accept_terms": true,
+                        "accept_privacy": true
+                    })
+                    .to_string(),
                 ))
                 .unwrap(),
         )
         .await
         .unwrap();
-    assert_eq!(unknown.status(), StatusCode::OK);
-    let unknown_json = read_json(unknown).await;
-    assert!(unknown_json["reset_token"].is_null());
+    assert_eq!(pending.status(), StatusCode::CREATED);
+
+    let unverified = forgot_password(&app, "pending-reset@example.com").await;
+    let unknown = forgot_password(&app, "nobody@example.com").await;
+    assert_eq!(unverified.0, StatusCode::OK);
+    assert_eq!(unknown.0, StatusCode::OK);
+    assert_eq!(unverified.1["message"], forgot_json["message"]);
+    assert_eq!(unknown.1["message"], forgot_json["message"]);
+    assert!(unverified.1["reset_token"].is_string());
+    assert!(unknown.1["reset_token"].is_string());
+    assert_ne!(unverified.1["reset_token"], forgot_json["reset_token"]);
+    assert_ne!(unknown.1["reset_token"], forgot_json["reset_token"]);
+
+    let placeholder = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/reset-password")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "token": unknown.1["reset_token"].as_str().unwrap(),
+                        "password": "newpassword99"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(placeholder.status(), StatusCode::BAD_REQUEST);
 
     let reset = app
         .clone()
@@ -288,6 +356,92 @@ async fn forgot_and_reset_password_flow() {
         .await
         .unwrap();
     assert_eq!(new_login.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn auth_tokens_stay_out_of_json_unless_loopback_dev_mode() {
+    for (email_dev_mode, bind_addr) in [
+        (true, "0.0.0.0:3000"),
+        (false, "127.0.0.1:3000"),
+        (false, "0.0.0.0:3000"),
+    ] {
+        let mut config = test_config("sqlite::memory:".into());
+        config.email_dev_mode = email_dev_mode;
+        config.bind_addr = bind_addr.to_string();
+        assert!(
+            !config.exposes_auth_tokens(),
+            "dev={email_dev_mode} bind={bind_addr}"
+        );
+        let (app, pool) = setup_app_with(config).await;
+        let label = format!("dev={email_dev_mode} bind={bind_addr}");
+
+        let (status, register_json) = post_json(
+            &app,
+            "/api/v1/auth/register",
+            json!({
+                "email": "pending@example.com",
+                "password": "password123",
+                "accept_terms": true,
+                "accept_privacy": true
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{label}");
+        assert!(
+            register_json.get("verification_token").is_none(),
+            "{label}: {register_json}"
+        );
+        assert!(register_json.get("access_token").is_none(), "{label}");
+
+        let (status, admin_json) = post_json(
+            &app,
+            "/api/v1/auth/register",
+            json!({
+                "email": "admin@example.com",
+                "password": "password123",
+                "accept_terms": true,
+                "accept_privacy": true
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{label}");
+        assert!(admin_json.get("verification_token").is_none(), "{label}");
+        assert!(admin_json.get("access_token").is_none(), "{label}");
+        let admin_verify: String = sqlx::query_scalar(
+            "SELECT verify_token FROM users WHERE email = 'admin@example.com'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("admin verify token");
+        let (status, _) = post_json(&app, "/api/v1/auth/verify", json!({ "token": admin_verify })).await;
+        assert_eq!(status, StatusCode::OK, "{label}");
+
+        let (status, resend_json) = post_json(
+            &app,
+            "/api/v1/auth/resend-verification",
+            json!({ "email": "pending@example.com" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{label}");
+        assert!(
+            resend_json.get("verification_token").is_none(),
+            "{label}: {resend_json}"
+        );
+
+        let unverified = forgot_password(&app, "pending@example.com").await;
+        let verified = forgot_password(&app, "admin@example.com").await;
+        let unknown = forgot_password(&app, "nobody@example.com").await;
+        assert_eq!(unverified.0, StatusCode::OK, "{label}");
+        assert_eq!(verified.0, StatusCode::OK, "{label}");
+        assert_eq!(unknown.0, StatusCode::OK, "{label}");
+        assert_eq!(unverified.1, unknown.1, "{label}");
+        assert_eq!(verified.1, unknown.1, "{label}");
+        assert!(
+            unknown.1.get("reset_token").is_none(),
+            "{label}: {}",
+            unknown.1
+        );
+    }
 }
 
 #[tokio::test]

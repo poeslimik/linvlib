@@ -8,7 +8,8 @@ if not exist "config.json" (
     echo config.json 이 없어 config.example.json 을 복사합니다.
     copy /Y "config.example.json" "config.json" >nul
     echo.
-    echo  ※ 첫 실행입니다. notepad 로 config.json 의 IP·키·경로를 수정한 뒤
+    echo  ※ 첫 실행입니다. notepad 로 config.json 의 IP·키·경로를 수정하고
+    echo    known_hosts 에 서버 호스트 키를 넣은 뒤
     echo    이 창을 닫고 start.bat 을 다시 실행하세요.
     echo.
     notepad "config.json"

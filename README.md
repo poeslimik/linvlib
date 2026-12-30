@@ -36,6 +36,7 @@ cargo run
 
 - DB 파일은 기본적으로 `linvlib.db`
 - `migrations/` 는 **서버 기동 시 자동 적용** (이미 적용된 SQL 파일은 내용을 바꾸지 마세요)
+- 가입·비밀번호 재설정 토큰은 API 응답에 넣지 않습니다. 로컬에서 응답으로 받으려면 `EMAIL_DEV_MODE=true`와 `BIND_ADDR=127.0.0.1:3000`을 함께 쓰세요. 그 외에는 SMTP로 메일을 보내거나, SMTP가 없으면 서버 로그의 링크를 사용합니다.
 
 ```bash
 cargo test
@@ -113,26 +114,22 @@ linvlib/
 
 ## 환경 변수
 
-
-| 변수                                  | 설명                    | 기본                                  |
-| ----------------------------------- | --------------------- | ----------------------------------- |
-| `DATABASE_URL`                      | SQLite URL            | `sqlite:linvlib.db`                 |
-| `JWT_SECRET`                        | JWT 서명 비밀키 (32바이트 이상, placeholder 거부) | **필수**                  |
-| `JWT_EXPIRY_HOURS`                  | 토큰 유효 시간              | `168`                               |
-| `YES24_API_KEY`                     | 예스24 Open API 키 (`X-Api-Key`) | **필수**                         |
-|                                      | 호출 한도: 초당 10 · 일 soft 19,500 / hard 20,000 (KST) | |
-
-| `ADMIN_EMAIL`                       | 이 주소는 이메일 인증 후에만 관리자 | (없으면 없음)                            |
-| `APP_BASE_URL`                      | 메일 링크용 공개 URL         | `http://localhost:3000`             |
-| `BIND_ADDR`                         | listen 주소             | `0.0.0.0:3000`                      |
-| `TRUSTED_PROXIES`                   | 클라이언트 IP 헤더를 믿을 프록시 | `127.0.0.1,::1`                     |
-| `BACKUP_DIR` / `BACKUP_RETAIN_DAYS` | DB 백업                 | `backups` / `14`                    |
-| `DISCORD_STATUS_WEBHOOK_URL`        | 신간 갱신 직후 일일 상태 보고   | (선택)                                |
-| `TITLE_RULES_PATH`                  | 제목 규칙                 | `config/title_rules.toml`           |
-| `EMAIL_DEV_MODE`                    | 인증·재설정 토큰을 API에 포함. localhost에서만 허용 | `false`          |
-| `SMTP_*`                            | 인증·비밀번호 재설정 메일        | (선택)                                |
-| `RUST_LOG`                          | 로그 필터                 | `info,linvlib=info,tower_http=info` |
-
+| 변수 | 설명 | 기본 |
+|------|------|------|
+| `DATABASE_URL` | SQLite URL | `sqlite:linvlib.db` |
+| `JWT_SECRET` | JWT 서명 비밀키 (32바이트 이상, placeholder 거부) | **필수** |
+| `JWT_EXPIRY_HOURS` | 토큰 유효 시간 | `168` |
+| `YES24_API_KEY` | 예스24 Open API 키 (`X-Api-Key`). 호출 한도: 초당 10 · 일 soft 19,500 / hard 20,000 (KST) | **필수** |
+| `ADMIN_EMAIL` | 이 주소는 이메일 인증 후에만 관리자 | (없으면 없음) |
+| `APP_BASE_URL` | 메일 링크용 공개 URL | `http://localhost:3000` |
+| `BIND_ADDR` | listen 주소 | `0.0.0.0:3000` |
+| `TRUSTED_PROXIES` | 이 대역의 연결만 `X-Forwarded-For` / `X-Real-IP`를 신뢰. 비우면 소켓 주소로 제한 | 비어 있음 |
+| `BACKUP_DIR` / `BACKUP_RETAIN_DAYS` | DB 백업 | `backups` / `14` |
+| `DISCORD_STATUS_WEBHOOK_URL` | 신간 갱신 직후 일일 상태 보고 | (선택) |
+| `TITLE_RULES_PATH` | 제목 규칙 | `config/title_rules.toml` |
+| `EMAIL_DEV_MODE` | `true`이고 루프백에 바인드된 경우에만 인증·재설정 토큰을 API JSON에 포함. 그 외에는 무시 | `false` |
+| `SMTP_*` | 인증·비밀번호 재설정 메일. 비우면 링크는 서버 로그에 남음 | (선택) |
+| `RUST_LOG` | 로그 필터 | `info,linvlib=info,tower_http=info` |
 
 전체 예시는 `.env.example`.
 
